@@ -601,12 +601,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       return acc + loan.remaining_amount;
     }, 0);
 
-    // 2. Obligación en Mensualidades Activas (kv_subscriptions)
+    // 2. Separación: Aporte a la Casa (category === 'Casa') vs. Suscripciones/Mensualidades (category !== 'Casa')
     const monthSubscriptionTxs = monthTx.filter(isSubscriptionTx);
-    const paidSubscriptionsThisMonth = monthSubscriptionTxs.reduce(
-      (acc, tx) => acc + tx.amount,
-      0
-    );
 
     const paidCountBySubDesc = new Map<string, number>();
     for (const tx of monthSubscriptionTxs) {
@@ -614,8 +610,18 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       paidCountBySubDesc.set(key, (paidCountBySubDesc.get(key) ?? 0) + 1);
     }
 
-    const remainingPlannedSubscriptions = subscriptions.reduce((acc, sub) => {
-      if (!sub.is_active) return acc;
+    const houseCommitments = subscriptions.filter(
+      (sub) => sub.is_active && sub.category === 'Casa'
+    );
+    const discretionarySubscriptions = subscriptions.filter(
+      (sub) => sub.is_active && sub.category !== 'Casa'
+    );
+
+    const housePaidThisMonth = monthSubscriptionTxs
+      .filter((tx) => tx.category === 'Casa')
+      .reduce((acc, tx) => acc + tx.amount, 0);
+
+    const housePendingThisMonth = houseCommitments.reduce((acc, sub) => {
       const expectedDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
       const paidCount = paidCountBySubDesc.get(expectedDesc) ?? 0;
       const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
@@ -623,13 +629,28 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       return acc + remainingPayments * sub.monthly_amount;
     }, 0);
 
-    const activeSubscriptionsCommitment =
-      paidSubscriptionsThisMonth + remainingPlannedSubscriptions;
-    const pendingSubscriptionsThisMonth = remainingPlannedSubscriptions;
+    const houseMonthlyTotal = housePaidThisMonth + housePendingThisMonth;
 
-    // Saldo proyectado tras compromisos pendientes del mes
+    const subscriptionsPaidThisMonth = monthSubscriptionTxs
+      .filter((tx) => tx.category !== 'Casa')
+      .reduce((acc, tx) => acc + tx.amount, 0);
+
+    const subscriptionsPendingThisMonth = discretionarySubscriptions.reduce((acc, sub) => {
+      const expectedDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
+      const paidCount = paidCountBySubDesc.get(expectedDesc) ?? 0;
+      const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+      const remainingPayments = Math.max(0, expectedPayments - paidCount);
+      return acc + remainingPayments * sub.monthly_amount;
+    }, 0);
+
+    const subscriptionsMonthlyTotal = subscriptionsPaidThisMonth + subscriptionsPendingThisMonth;
+
+    // Saldo proyectado tras compromisos pendientes del mes (Deudas + Casa + Suscripciones)
     const projectedAfterCommitments =
-      currentBalance - pendingDebtThisMonth - pendingSubscriptionsThisMonth;
+      currentBalance -
+      pendingDebtThisMonth -
+      housePendingThisMonth -
+      subscriptionsPendingThisMonth;
 
     const totalsByCategory = new Map<string, number>();
     const allMonthExpenses = monthTx.filter((tx) => tx.type === 'expense');
@@ -662,9 +683,12 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       pendingDebtThisMonth,
       totalDebtRemaining,
       totalOwedToMe,
-      activeSubscriptionsCommitment,
-      paidSubscriptionsThisMonth,
-      pendingSubscriptionsThisMonth,
+      houseMonthlyTotal,
+      housePaidThisMonth,
+      housePendingThisMonth,
+      subscriptionsMonthlyTotal,
+      subscriptionsPaidThisMonth,
+      subscriptionsPendingThisMonth,
       categoryBreakdown,
     };
   }, [transactions, debts, loansGiven, subscriptions, userBalances, salaryConfig, selectedMonth]);

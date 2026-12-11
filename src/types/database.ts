@@ -2,6 +2,7 @@ export type TransactionType = 'income' | 'expense';
 export type DebtStatus = 'active' | 'paid';
 export type LoanStatus = 'active' | 'paid';
 export type DebtsSubTab = 'debo' | 'me-deben';
+export type SubscriptionsSubTab = 'suscripciones' | 'casa';
 export type BillingCycle = 'monthly' | 'yearly' | 'biweekly' | 'payday';
 export type PaymentFrequency = 'biweekly' | 'monthly';
 export type ShiftRule = 'previous' | 'next';
@@ -211,6 +212,7 @@ export interface TransactionFilterOptions {
 
 export interface NavigateOptions extends TransactionFilterOptions {
   debtsSubTab?: DebtsSubTab;
+  subscriptionsSubTab?: SubscriptionsSubTab;
 }
 
 export interface MonthlyCashflowMetrics {
@@ -228,9 +230,12 @@ export interface MonthlyCashflowMetrics {
   pendingDebtThisMonth: number;
   totalDebtRemaining: number;
   totalOwedToMe: number; // Suma de remaining_amount en kv_loans_given activos (NO se suma al Saldo Actual)
-  activeSubscriptionsCommitment: number;
-  paidSubscriptionsThisMonth: number;
-  pendingSubscriptionsThisMonth: number;
+  houseMonthlyTotal: number; // Compromisos activos category === 'Casa'
+  housePaidThisMonth: number;
+  housePendingThisMonth: number;
+  subscriptionsMonthlyTotal: number; // Suscripciones activas category !== 'Casa'
+  subscriptionsPaidThisMonth: number;
+  subscriptionsPendingThisMonth: number;
   categoryBreakdown: Array<{
     category: string;
     total: number;

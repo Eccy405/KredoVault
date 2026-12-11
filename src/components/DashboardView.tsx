@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Home,
   PiggyBank,
   SlidersHorizontal,
   TrendingUp,
@@ -55,7 +56,7 @@ interface DashboardViewProps {
 
 type ClosestPaymentCandidate =
   | {
-      kind: 'subscription';
+      kind: 'house' | 'subscription';
       id: string;
       name: string;
       subtitle: string;
@@ -123,23 +124,27 @@ export function DashboardView({
     () => debts.filter((d) => d.status === 'active' && d.remaining_amount > 0),
     [debts]
   );
-  const activeSubscriptions = useMemo(
-    () => subscriptions.filter((s) => s.is_active),
+  const activeHouseCommitments = useMemo(
+    () => subscriptions.filter((s) => s.is_active && s.category === 'Casa'),
+    [subscriptions]
+  );
+  const activeDiscretionarySubs = useMemo(
+    () => subscriptions.filter((s) => s.is_active && s.category !== 'Casa'),
     [subscriptions]
   );
 
-  // Compromiso pendiente más cercano a vencer (Mensualidades + Deudas activas no pagadas este mes)
+  // Compromiso pendiente más cercano a vencer (Casa + Suscripciones + Deudas activas)
   const closestPayment: ClosestPaymentCandidate | null = useMemo(() => {
     const candidates: ClosestPaymentCandidate[] = [];
 
-    for (const sub of activeSubscriptions) {
+    for (const sub of [...activeHouseCommitments, ...activeDiscretionarySubs]) {
       const paidCount =
         paidSubCountThisMonth.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ?? 0;
       const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
       if (paidCount >= expectedPayments) continue;
       const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
       candidates.push({
-        kind: 'subscription',
+        kind: sub.category === 'Casa' ? 'house' : 'subscription',
         id: sub.id,
         name: sub.name,
         subtitle: `${sub.category} · ${getBillingCycleLabel(sub.billing_cycle)}`,
@@ -174,7 +179,14 @@ export function DashboardView({
     });
 
     return candidates[0];
-  }, [activeSubscriptions, activeDebts, paidSubCountThisMonth, paidDebtIdsThisMonth, salaryConfig]);
+  }, [
+    activeHouseCommitments,
+    activeDiscretionarySubs,
+    activeDebts,
+    paidSubCountThisMonth,
+    paidDebtIdsThisMonth,
+    salaryConfig,
+  ]);
 
   const nextSalary = getNextUpcomingSalaryPayment(salaryConfig);
 
@@ -218,10 +230,10 @@ export function DashboardView({
     if (!closestPayment) return;
     setPayingClosest(true);
     try {
-      if (closestPayment.kind === 'subscription') {
-        await onQuickPaySubscription(closestPayment.subscription);
-      } else {
+      if (closestPayment.kind === 'debt') {
         await onQuickPayDebt(closestPayment.debt);
+      } else {
+        await onQuickPaySubscription(closestPayment.subscription);
       }
     } finally {
       setPayingClosest(false);
@@ -340,15 +352,27 @@ export function DashboardView({
             >
               Deudas: {formatCOP(metrics.fixedDebtCommitment, false)}
             </button>
+            {metrics.houseMonthlyTotal > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigate('subscriptions', { subscriptionsSubTab: 'casa' });
+                }}
+                className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600/15 border border-purple-400/40 hover:border-purple-300 hover:bg-purple-600/25 text-purple-100 transition-colors cursor-pointer"
+              >
+                Casa: {formatCOP(metrics.houseMonthlyTotal, false)}
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onNavigate('subscriptions');
+                onNavigate('subscriptions', { subscriptionsSubTab: 'suscripciones' });
               }}
               className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/35 hover:border-fuchsia-400 hover:bg-fuchsia-600/20 text-zinc-200 transition-colors cursor-pointer"
             >
-              Mensualidades: {formatCOP(metrics.activeSubscriptionsCommitment, false)}
+              Suscripciones: {formatCOP(metrics.subscriptionsMonthlyTotal, false)}
             </button>
             {metrics.totalOwedToMe > 0 && (
               <button
@@ -431,11 +455,20 @@ export function DashboardView({
           role="button"
           tabIndex={0}
           onClick={() =>
-            onNavigate(closestPayment.kind === 'subscription' ? 'subscriptions' : 'debts')
+            closestPayment.kind === 'debt'
+              ? onNavigate('debts')
+              : onNavigate('subscriptions', {
+                  subscriptionsSubTab: closestPayment.kind === 'house' ? 'casa' : 'suscripciones',
+                })
           }
           onKeyDown={(e) =>
             handleCardKeyDown(e, () =>
-              onNavigate(closestPayment.kind === 'subscription' ? 'subscriptions' : 'debts')
+              closestPayment.kind === 'debt'
+                ? onNavigate('debts')
+                : onNavigate('subscriptions', {
+                    subscriptionsSubTab:
+                      closestPayment.kind === 'house' ? 'casa' : 'suscripciones',
+                  })
             )
           }
           className={`vault-card rounded-2xl p-4 sm:p-5 border-amber-500/30 flex flex-col md:flex-row md:items-center justify-between gap-4 ${interactiveCardClass}`}
@@ -450,7 +483,11 @@ export function DashboardView({
                   Próximo Pago Más Cercano
                 </span>
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-200">
-                  {closestPayment.kind === 'subscription' ? 'Mensualidad' : 'Cuota de Deuda'}
+                  {closestPayment.kind === 'house'
+                    ? 'Casa'
+                    : closestPayment.kind === 'subscription'
+                      ? 'Mensualidad'
+                      : 'Deuda'}
                 </span>
               </div>
 
@@ -546,8 +583,8 @@ export function DashboardView({
         </span>
       </div>
 
-      {/* 4 Breakdown KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* 5 Breakdown KPI Cards (Ingresos, Variables, Deudas, Casa, Suscripciones) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {/* Ingresos del Mes */}
         <div
           role="button"
@@ -638,17 +675,58 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Mensualidades Activas (kv_subscriptions) */}
+        {/* Aporte a la Casa (category === 'Casa') */}
         <div
           role="button"
           tabIndex={0}
-          onClick={() => onNavigate('subscriptions')}
-          onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('subscriptions'))}
+          onClick={() => onNavigate('subscriptions', { subscriptionsSubTab: 'casa' })}
+          onKeyDown={(e) =>
+            handleCardKeyDown(e, () =>
+              onNavigate('subscriptions', { subscriptionsSubTab: 'casa' })
+            )
+          }
           className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-3 ${interactiveCardClass}`}
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
-              Mensualidades Activas
+              Aporte a la Casa
+            </span>
+            <div className="w-9 h-9 rounded-xl bg-purple-600/20 border border-purple-400/35 flex items-center justify-center">
+              <Home className="w-4 h-4 text-purple-300" />
+            </div>
+          </div>
+          <div>
+            <p className="text-xl sm:text-2xl font-bold text-purple-200 tracking-tight tabular-nums break-words">
+              {formatCOP(metrics.houseMonthlyTotal)}
+            </p>
+            <p className="text-xs text-zinc-400 mt-1">
+              Pagado:{' '}
+              <span className="text-emerald-400">
+                {formatCOP(metrics.housePaidThisMonth, false)}
+              </span>{' '}
+              · Pendiente:{' '}
+              <span className="text-amber-300">
+                {formatCOP(metrics.housePendingThisMonth, false)}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {/* Suscripciones / Mensualidades (category !== 'Casa') */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('subscriptions', { subscriptionsSubTab: 'suscripciones' })}
+          onKeyDown={(e) =>
+            handleCardKeyDown(e, () =>
+              onNavigate('subscriptions', { subscriptionsSubTab: 'suscripciones' })
+            )
+          }
+          className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-3 ${interactiveCardClass}`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              Suscripciones / Mensualidades
             </span>
             <div className="w-9 h-9 rounded-xl bg-fuchsia-500/15 border border-fuchsia-500/25 flex items-center justify-center">
               <CalendarSync className="w-4 h-4 text-fuchsia-400" />
@@ -656,21 +734,99 @@ export function DashboardView({
           </div>
           <div>
             <p className="text-xl sm:text-2xl font-bold text-fuchsia-300 tracking-tight tabular-nums break-words">
-              {formatCOP(metrics.activeSubscriptionsCommitment)}
+              {formatCOP(metrics.subscriptionsMonthlyTotal)}
             </p>
             <p className="text-xs text-zinc-400 mt-1">
               Pagado:{' '}
               <span className="text-emerald-400">
-                {formatCOP(metrics.paidSubscriptionsThisMonth, false)}
+                {formatCOP(metrics.subscriptionsPaidThisMonth, false)}
               </span>{' '}
               · Pendiente:{' '}
               <span className="text-amber-300">
-                {formatCOP(metrics.pendingSubscriptionsThisMonth, false)}
+                {formatCOP(metrics.subscriptionsPendingThisMonth, false)}
               </span>
             </p>
           </div>
         </div>
       </div>
+
+      {/* Dedicated Block: Aporte a la Casa */}
+      {activeHouseCommitments.length > 0 && (
+        <section
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('subscriptions', { subscriptionsSubTab: 'casa' })}
+          onKeyDown={(e) =>
+            handleCardKeyDown(e, () =>
+              onNavigate('subscriptions', { subscriptionsSubTab: 'casa' })
+            )
+          }
+          className={`vault-card rounded-2xl p-5 space-y-4 border-purple-500/30 ${interactiveCardClass}`}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Home className="w-4 h-4 text-purple-300 shrink-0" />
+              <h3 className="text-base font-semibold text-white">Aporte a la Casa</h3>
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-600/20 border border-purple-400/35 text-purple-200 tabular-nums">
+                {formatCOP(metrics.houseMonthlyTotal)} / mes
+              </span>
+            </div>
+            <span className="text-xs font-medium text-purple-400 shrink-0">Administrar →</span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {activeHouseCommitments.map((sub) => {
+              const paidCount =
+                paidSubCountThisMonth.get(
+                  getSubscriptionPaymentDescription(sub.name).toLowerCase()
+                ) ?? 0;
+              const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+              const isFullyPaid = paidCount >= expectedPayments;
+              const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+              const isMulti = isMultiPaymentCycle(sub.billing_cycle);
+
+              return (
+                <div
+                  key={sub.id}
+                  className="rounded-xl bg-[#0b0a12] border border-purple-500/20 hover:border-purple-400/50 p-3.5 flex items-center justify-between gap-3 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white truncate">{sub.name}</p>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Día{' '}
+                      <span className="text-zinc-200 font-medium">{billingInfo.dayOfMonth}</span> (
+                      {billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
+                      <span className="text-purple-300 font-medium tabular-nums">
+                        {formatCOP(sub.monthly_amount)}
+                        {isMulti ? ' / pago' : ''}
+                      </span>
+                    </p>
+                  </div>
+                  {isFullyPaid ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Pagado
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onQuickPaySubscription(sub);
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-100 border border-purple-400/45 transition-colors shrink-0 cursor-pointer"
+                    >
+                      {expectedPayments > 1
+                        ? `Pagar (${paidCount}/${expectedPayments})`
+                        : 'Pagar mes'}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Middle grid: Deudas Activas + Mensualidades Activas */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -780,29 +936,33 @@ export function DashboardView({
           )}
         </section>
 
-        {/* Mensualidades y Suscripciones Activas */}
+        {/* Suscripciones Activas (category !== 'Casa') */}
         <section
           role="button"
           tabIndex={0}
-          onClick={() => onNavigate('subscriptions')}
-          onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('subscriptions'))}
+          onClick={() => onNavigate('subscriptions', { subscriptionsSubTab: 'suscripciones' })}
+          onKeyDown={(e) =>
+            handleCardKeyDown(e, () =>
+              onNavigate('subscriptions', { subscriptionsSubTab: 'suscripciones' })
+            )
+          }
           className={`vault-card rounded-2xl p-5 space-y-4 ${interactiveCardClass}`}
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CalendarSync className="w-4 h-4 text-fuchsia-400" />
-              <h3 className="text-base font-semibold text-white">Mensualidades Activas</h3>
+              <h3 className="text-base font-semibold text-white">Suscripciones Activas</h3>
             </div>
             <span className="text-xs font-medium text-purple-400">Ver todas →</span>
           </div>
 
-          {activeSubscriptions.length === 0 ? (
+          {activeDiscretionarySubs.length === 0 ? (
             <div className="py-8 text-center text-sm text-zinc-500">
-              No tienes mensualidades o suscripciones activas.
+              No tienes suscripciones activas registradas.
             </div>
           ) : (
             <div className="space-y-3">
-              {activeSubscriptions.slice(0, 4).map((sub) => {
+              {activeDiscretionarySubs.slice(0, 4).map((sub) => {
                 const paidCount =
                   paidSubCountThisMonth.get(
                     getSubscriptionPaymentDescription(sub.name).toLowerCase()

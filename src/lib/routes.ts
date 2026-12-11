@@ -2,6 +2,7 @@ import type {
   ActiveTab,
   DebtsSubTab,
   NavigateOptions,
+  SubscriptionsSubTab,
   TransactionFilterOptions,
   TransactionType,
 } from '../types/database';
@@ -29,6 +30,7 @@ export interface ParsedRoute {
   tab: ActiveTab;
   txFilter: TransactionFilterOptions | null;
   debtsSubTab: DebtsSubTab;
+  subscriptionsSubTab: SubscriptionsSubTab;
   needsCanonicalReplace: boolean;
 }
 
@@ -43,6 +45,7 @@ export function parseCurrentRoute(): ParsedRoute {
       tab: 'dashboard',
       txFilter: null,
       debtsSubTab: 'debo',
+      subscriptionsSubTab: 'suscripciones',
       needsCanonicalReplace: false,
     };
   }
@@ -54,6 +57,7 @@ export function parseCurrentRoute(): ParsedRoute {
 
   let txFilter: TransactionFilterOptions | null = null;
   let debtsSubTab: DebtsSubTab = 'debo';
+  let subscriptionsSubTab: SubscriptionsSubTab = 'suscripciones';
 
   if (window.location.search) {
     const params = new URLSearchParams(window.location.search);
@@ -81,9 +85,18 @@ export function parseCurrentRoute(): ParsedRoute {
         debtsSubTab = 'me-deben';
       }
     }
+
+    if (tab === 'subscriptions') {
+      const tabParam = params.get('tab');
+      if (tabParam === 'casa') {
+        subscriptionsSubTab = 'casa';
+      } else if (tabParam === 'suscripciones') {
+        subscriptionsSubTab = 'suscripciones';
+      }
+    }
   }
 
-  return { tab, txFilter, debtsSubTab, needsCanonicalReplace };
+  return { tab, txFilter, debtsSubTab, subscriptionsSubTab, needsCanonicalReplace };
 }
 
 export function buildUrlForTab(tab: ActiveTab, options?: NavigateOptions | null): string {
@@ -91,6 +104,10 @@ export function buildUrlForTab(tab: ActiveTab, options?: NavigateOptions | null)
 
   if (tab === 'debts' && options?.debtsSubTab === 'me-deben') {
     return `${basePath}?tab=me-deben`;
+  }
+
+  if (tab === 'subscriptions' && options?.subscriptionsSubTab) {
+    return `${basePath}?tab=${options.subscriptionsSubTab}`;
   }
 
   if (tab !== 'transactions' || !options) {

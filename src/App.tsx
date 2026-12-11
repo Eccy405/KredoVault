@@ -28,6 +28,7 @@ import type {
   ActiveTab,
   DebtsSubTab,
   NavigateOptions,
+  SubscriptionsSubTab,
   TransactionFilterOptions,
 } from './types/database';
 
@@ -52,6 +53,9 @@ export default function App() {
   const [debtsSubTab, setDebtsSubTab] = useState<DebtsSubTab>(
     () => parseCurrentRoute().debtsSubTab
   );
+  const [subscriptionsSubTab, setSubscriptionsSubTab] = useState<SubscriptionsSubTab>(
+    () => parseCurrentRoute().subscriptionsSubTab
+  );
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
   const [txFilter, setTxFilter] = useState<TransactionFilterOptions | null>(
     () => parseCurrentRoute().txFilter
@@ -64,11 +68,17 @@ export default function App() {
     const initial = parseCurrentRoute();
     if (initial.needsCanonicalReplace) {
       window.history.replaceState(
-        { tab: initial.tab, txFilter: initial.txFilter, debtsSubTab: initial.debtsSubTab },
+        {
+          tab: initial.tab,
+          txFilter: initial.txFilter,
+          debtsSubTab: initial.debtsSubTab,
+          subscriptionsSubTab: initial.subscriptionsSubTab,
+        },
         '',
         buildUrlForTab(initial.tab, {
           ...(initial.txFilter ?? {}),
           debtsSubTab: initial.debtsSubTab,
+          subscriptionsSubTab: initial.subscriptionsSubTab,
         })
       );
     }
@@ -77,6 +87,7 @@ export default function App() {
       const next = parseCurrentRoute();
       setActiveTab(next.tab);
       setDebtsSubTab(next.debtsSubTab);
+      setSubscriptionsSubTab(next.subscriptionsSubTab);
       setTxFilter(
         next.txFilter ?? (next.tab === 'transactions' ? { type: 'all', category: 'all' } : null)
       );
@@ -122,16 +133,24 @@ export default function App() {
           : null;
       const nextDebtsSubTab: DebtsSubTab =
         tab === 'debts' ? (options?.debtsSubTab ?? 'debo') : 'debo';
+      const nextSubsSubTab: SubscriptionsSubTab =
+        tab === 'subscriptions' ? (options?.subscriptionsSubTab ?? 'suscripciones') : 'suscripciones';
 
       const targetUrl = buildUrlForTab(tab, {
         ...(nextFilter ?? {}),
         debtsSubTab: nextDebtsSubTab,
+        subscriptionsSubTab: tab === 'subscriptions' ? nextSubsSubTab : undefined,
       });
       const currentUrl = `${window.location.pathname}${window.location.search}`;
 
       if (currentUrl !== targetUrl) {
         window.history.pushState(
-          { tab, txFilter: nextFilter, debtsSubTab: nextDebtsSubTab },
+          {
+            tab,
+            txFilter: nextFilter,
+            debtsSubTab: nextDebtsSubTab,
+            subscriptionsSubTab: nextSubsSubTab,
+          },
           '',
           targetUrl
         );
@@ -144,6 +163,9 @@ export default function App() {
       }
       if (tab === 'debts') {
         setDebtsSubTab(nextDebtsSubTab);
+      }
+      if (tab === 'subscriptions') {
+        setSubscriptionsSubTab(nextSubsSubTab);
       }
       setActiveTab(tab);
     },
@@ -400,6 +422,10 @@ export default function App() {
                 transactions={transactions}
                 salaryConfig={salaryConfig}
                 selectedMonth={selectedMonth}
+                activeSubTab={subscriptionsSubTab}
+                onSubTabChange={(subTab) =>
+                  handleNavigate('subscriptions', { subscriptionsSubTab: subTab })
+                }
                 onAddSubscription={addSubscription}
                 onEditSubscription={editSubscription}
                 onToggleActive={toggleSubscriptionActive}
