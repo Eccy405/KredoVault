@@ -21,6 +21,10 @@ import {
   parseCOPInput,
 } from '../lib/format';
 import {
+  getColombiaHolidayName,
+  getColombiaHolidaysForMonth,
+} from '../lib/colombiaHolidays';
+import {
   calculateMonthlySalaryPayments,
   calculateSalaryBreakdown,
   DEFAULT_SALARY_CONFIG,
@@ -354,6 +358,11 @@ export function SalaryView({
   const shiftedNotices = calendarMonthPayments
     .filter((p) => p.shifted && p.shiftNotice)
     .map((p) => p.shiftNotice as string);
+
+  const colombiaHolidaysThisMonth = useMemo(
+    () => getColombiaHolidaysForMonth(calendarMonth),
+    [calendarMonth]
+  );
 
   const todayISO = getTodayISO();
 
@@ -911,6 +920,7 @@ export function SalaryView({
               return <div key={`blank-${idx}`} className="min-h-[48px] sm:h-16 rounded-xl bg-transparent" />;
             }
 
+            const officialHolidayName = getColombiaHolidayName(cell.iso);
             const isManualHoliday = nonWorkingDates.includes(cell.iso);
             const isWeekendBlocked =
               (excludeSaturdays && cell.dayOfWeek === 6) ||
@@ -924,6 +934,9 @@ export function SalaryView({
             if (payment) {
               cellStyle =
                 'bg-emerald-500/15 border-emerald-400/70 text-emerald-200 shadow-[0_0_16px_-6px_rgba(16,185,129,0.7)] hover:border-emerald-300';
+            } else if (officialHolidayName) {
+              cellStyle =
+                'bg-amber-500/15 border-amber-400/65 text-amber-200 hover:border-amber-300';
             } else if (isManualHoliday) {
               cellStyle =
                 'bg-rose-500/15 border-rose-500/60 text-rose-200 hover:border-rose-400';
@@ -940,9 +953,11 @@ export function SalaryView({
                 title={
                   payment
                     ? `${payment.label}: ${formatCOP(payment.amount)} neto`
-                    : isManualHoliday
-                      ? 'Festivo marcado (clic para quitar)'
-                      : 'Clic para marcar como festivo / día no hábil'
+                    : officialHolidayName
+                      ? `Festivo Colombia: ${officialHolidayName}`
+                      : isManualHoliday
+                        ? 'Día no hábil personalizado (clic para quitar)'
+                        : 'Clic para marcar como día no hábil personalizado'
                 }
                 className={`min-h-[48px] sm:h-16 rounded-xl border p-1 sm:p-1.5 flex flex-col items-start justify-between transition-colors cursor-pointer text-left min-w-0 ${cellStyle} ${
                   isToday ? 'ring-1 ring-purple-400' : ''
@@ -960,8 +975,10 @@ export function SalaryView({
                 <div className="w-full truncate text-[9px] sm:text-[10px] font-semibold leading-tight">
                   {payment ? (
                     <span className="text-emerald-300">Pago</span>
+                  ) : officialHolidayName ? (
+                    <span className="text-amber-300">Festivo</span>
                   ) : isManualHoliday ? (
-                    <span className="text-rose-300">Festivo</span>
+                    <span className="text-rose-300">Manual</span>
                   ) : isWeekendBlocked ? (
                     <span className="text-zinc-500">No hábil</span>
                   ) : null}
@@ -971,6 +988,32 @@ export function SalaryView({
           })}
         </div>
 
+        {/* Festivos oficiales de Colombia del mes visible */}
+        <div className="rounded-xl bg-[#0b0a12] border border-amber-500/20 p-3.5 space-y-2">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+            Festivos oficiales de Colombia en {formatMonthLabel(calendarMonth)}
+          </p>
+          {colombiaHolidaysThisMonth.length === 0 ? (
+            <p className="text-xs text-zinc-500">
+              No hay festivos oficiales de Colombia en este mes.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {colombiaHolidaysThisMonth.map((holiday) => (
+                <span
+                  key={`${holiday.date}-${holiday.name}`}
+                  className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-400/35 text-amber-200"
+                >
+                  <strong className="text-amber-300">
+                    {formatShortDate(holiday.date).replace(/\s\d{4}$/, '')}
+                  </strong>
+                  <span>· {holiday.name}</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Legend */}
         <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-zinc-800/80 text-xs text-zinc-400">
           <span className="inline-flex items-center gap-1.5">
@@ -978,8 +1021,12 @@ export function SalaryView({
             Día de pago calculado
           </span>
           <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded bg-amber-500/30 border border-amber-400" />
+            Festivo oficial Colombia
+          </span>
+          <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-3 rounded bg-rose-500/30 border border-rose-500" />
-            Festivo marcado manualmente
+            Día no hábil manual
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-3 rounded bg-zinc-900 border border-zinc-700" />

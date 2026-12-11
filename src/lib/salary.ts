@@ -3,6 +3,7 @@ import type {
   SalaryDeduction,
   UpsertKvSalaryConfigInput,
 } from '../types/database';
+import { getColombiaHolidayName } from './colombiaHolidays';
 import { getTodayISO } from './format';
 
 export type SalaryConfigLike = Pick<
@@ -146,6 +147,7 @@ export function isNonWorkingDay(date: Date, config: SalaryConfigLike): boolean {
   if (config.exclude_saturdays && dayOfWeek === 6) return true;
   if (config.exclude_sundays && dayOfWeek === 0) return true;
   const iso = toISODate(date);
+  if (getColombiaHolidayName(iso) !== null) return true;
   return config.non_working_dates.includes(iso);
 }
 
@@ -243,8 +245,11 @@ export function calculateMonthlySalaryPayments(
         : `Salario Mensual (${monthKey})`;
 
     const nominalDescriptor = isEndOfMonth ? `fin de mes (${clampedDay})` : `día ${clampedDay}`;
+    const nominalHolidayName = getColombiaHolidayName(nominalISO);
     const shiftNotice = shifted
-      ? `Pago ${nominalDescriptor} movido al ${getWeekdayNameEs(actualDateObj)} ${actualDateObj.getDate()} por ser día no hábil`
+      ? nominalHolidayName
+        ? `Pago ${nominalDescriptor} movido al ${getWeekdayNameEs(actualDateObj)} ${actualDateObj.getDate()} por festivo: ${nominalHolidayName}`
+        : `Pago ${nominalDescriptor} movido al ${getWeekdayNameEs(actualDateObj)} ${actualDateObj.getDate()} por ser día no hábil`
       : null;
 
     return {
