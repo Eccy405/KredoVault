@@ -1,4 +1,10 @@
-import type { ActiveTab, TransactionFilterOptions, TransactionType } from '../types/database';
+import type {
+  ActiveTab,
+  DebtsSubTab,
+  NavigateOptions,
+  TransactionFilterOptions,
+  TransactionType,
+} from '../types/database';
 
 export const TAB_TO_PATH: Record<ActiveTab, string> = {
   dashboard: '/dashboard',
@@ -22,6 +28,7 @@ const PATH_TO_TAB: Record<string, ActiveTab> = {
 export interface ParsedRoute {
   tab: ActiveTab;
   txFilter: TransactionFilterOptions | null;
+  debtsSubTab: DebtsSubTab;
   needsCanonicalReplace: boolean;
 }
 
@@ -32,7 +39,12 @@ function normalizePathname(pathname: string): string {
 
 export function parseCurrentRoute(): ParsedRoute {
   if (typeof window === 'undefined') {
-    return { tab: 'dashboard', txFilter: null, needsCanonicalReplace: false };
+    return {
+      tab: 'dashboard',
+      txFilter: null,
+      debtsSubTab: 'debo',
+      needsCanonicalReplace: false,
+    };
   }
 
   const normalized = normalizePathname(window.location.pathname);
@@ -41,39 +53,56 @@ export function parseCurrentRoute(): ParsedRoute {
   const needsCanonicalReplace = !matchedTab || normalized === '/';
 
   let txFilter: TransactionFilterOptions | null = null;
-  if (tab === 'transactions' && window.location.search) {
+  let debtsSubTab: DebtsSubTab = 'debo';
+
+  if (window.location.search) {
     const params = new URLSearchParams(window.location.search);
-    const typeParam = params.get('type');
-    const categoryParam = params.get('category');
 
-    const validType: 'all' | TransactionType | undefined =
-      typeParam === 'income' || typeParam === 'expense' || typeParam === 'all'
-        ? typeParam
-        : undefined;
+    if (tab === 'transactions') {
+      const typeParam = params.get('type');
+      const categoryParam = params.get('category');
 
-    if (validType || categoryParam) {
-      txFilter = {
-        type: validType ?? 'all',
-        category: categoryParam || 'all',
-      };
+      const validType: 'all' | TransactionType | undefined =
+        typeParam === 'income' || typeParam === 'expense' || typeParam === 'all'
+          ? typeParam
+          : undefined;
+
+      if (validType || categoryParam) {
+        txFilter = {
+          type: validType ?? 'all',
+          category: categoryParam || 'all',
+        };
+      }
+    }
+
+    if (tab === 'debts') {
+      const tabParam = params.get('tab');
+      if (tabParam === 'me-deben') {
+        debtsSubTab = 'me-deben';
+      }
     }
   }
 
-  return { tab, txFilter, needsCanonicalReplace };
+  return { tab, txFilter, debtsSubTab, needsCanonicalReplace };
 }
 
-export function buildUrlForTab(tab: ActiveTab, filter?: TransactionFilterOptions | null): string {
+export function buildUrlForTab(tab: ActiveTab, options?: NavigateOptions | null): string {
   const basePath = TAB_TO_PATH[tab];
-  if (tab !== 'transactions' || !filter) {
+
+  if (tab === 'debts' && options?.debtsSubTab === 'me-deben') {
+    return `${basePath}?tab=me-deben`;
+  }
+
+  if (tab !== 'transactions' || !options) {
     return basePath;
   }
 
   const params = new URLSearchParams();
-  if (filter.type && filter.type !== 'all') {
-    params.set('type', filter.type);
+  if (options.type && options.type !== 'all') {
+    params.set('type', options.type);
   }
-  if (filter.category && filter.category !== 'all') {
-    params.set('category', filter.category);
+  if (options.category && options.category !== 'all') {
+    params.set('category', options.category);
   }
 
   const query = params.toString();

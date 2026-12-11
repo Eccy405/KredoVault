@@ -1,5 +1,7 @@
 export type TransactionType = 'income' | 'expense';
 export type DebtStatus = 'active' | 'paid';
+export type LoanStatus = 'active' | 'paid';
+export type DebtsSubTab = 'debo' | 'me-deben';
 export type BillingCycle = 'monthly' | 'yearly' | 'biweekly' | 'payday';
 export type PaymentFrequency = 'biweekly' | 'monthly';
 export type ShiftRule = 'previous' | 'next';
@@ -157,6 +159,32 @@ export interface UpsertKvUserBalancesInput {
 }
 
 /**
+ * Tabla: public.kv_loans_given (Me deben — Préstamos otorgados)
+ */
+export interface KvLoanGiven {
+  id: string;
+  user_id: string;
+  borrower_name: string;
+  description: string | null;
+  total_amount: number;
+  remaining_amount: number;
+  loan_date: string; // YYYY-MM-DD
+  due_date: string | null; // YYYY-MM-DD
+  status: LoanStatus;
+  created_at: string;
+}
+
+export interface NewKvLoanGivenInput {
+  borrower_name: string;
+  description?: string | null;
+  total_amount: number;
+  remaining_amount: number;
+  loan_date: string;
+  due_date?: string | null;
+  status?: LoanStatus;
+}
+
+/**
  * Tabla: public.kv_savings_goals
  */
 export interface KvSavingsGoal {
@@ -181,6 +209,10 @@ export interface TransactionFilterOptions {
   category?: string;
 }
 
+export interface NavigateOptions extends TransactionFilterOptions {
+  debtsSubTab?: DebtsSubTab;
+}
+
 export interface MonthlyCashflowMetrics {
   monthKey: string; // YYYY-MM
   initialBalance: number;
@@ -195,6 +227,7 @@ export interface MonthlyCashflowMetrics {
   paidDebtThisMonth: number;
   pendingDebtThisMonth: number;
   totalDebtRemaining: number;
+  totalOwedToMe: number; // Suma de remaining_amount en kv_loans_given activos (NO se suma al Saldo Actual)
   activeSubscriptionsCommitment: number;
   paidSubscriptionsThisMonth: number;
   pendingSubscriptionsThisMonth: number;

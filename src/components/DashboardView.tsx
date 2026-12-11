@@ -37,7 +37,7 @@ import type {
   KvSubscription,
   KvTransaction,
   MonthlyCashflowMetrics,
-  TransactionFilterOptions,
+  NavigateOptions,
 } from '../types/database';
 
 interface DashboardViewProps {
@@ -47,7 +47,7 @@ interface DashboardViewProps {
   transactions: KvTransaction[];
   savingsGoals: KvSavingsGoal[];
   salaryConfig: KvSalaryConfig | null;
-  onNavigate: (tab: ActiveTab, filter?: TransactionFilterOptions) => void;
+  onNavigate: (tab: ActiveTab, options?: NavigateOptions) => void;
   onUpdateInitialBalance: (newInitialBalance: number) => Promise<unknown>;
   onQuickPayDebt: (debt: KvDebt) => Promise<void>;
   onQuickPaySubscription: (sub: KvSubscription) => Promise<void>;
@@ -350,6 +350,18 @@ export function DashboardView({
             >
               Mensualidades: {formatCOP(metrics.activeSubscriptionsCommitment, false)}
             </button>
+            {metrics.totalOwedToMe > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigate('debts', { debtsSubTab: 'me-deben' });
+                }}
+                className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 hover:bg-emerald-500/20 text-emerald-300 transition-colors cursor-pointer tabular-nums"
+              >
+                Me deben: {formatCOP(metrics.totalOwedToMe)}
+              </button>
+            )}
           </div>
         </div>
 

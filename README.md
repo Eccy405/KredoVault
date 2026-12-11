@@ -17,8 +17,8 @@
   - **Metas Personales:** objetivos libres de cualquier tipo (viajes, emergencias, estudios, tecnología, moto, etc.) con barra de progreso, saldo faltante y abonos rápidos.
 - **Salario y Calendario de Días Hábiles (`kv_salary_config`):**
   - Salario mensual o quincenal (15 y fin de mes automático 28/29/30/31) con calendario interactivo de festivos/días no hábiles y **auto-registro mensual sin duplicados**.
-- **Deudas y Cuotas (`kv_debts`) & Mensualidades (`kv_subscriptions`):**
-  - Separación clara entre créditos con cuotas finitas y cobros recurrentes con cuenta regresiva y registro automático en `kv_transactions`.
+- **Deudas (`kv_debts`), Me Deben (`kv_loans_given`) & Mensualidades (`kv_subscriptions`):**
+  - Sub-pestañas en **Deudas** para separar **«Lo que debo»** (créditos a cuotas finitas) de **«Me deben»** (préstamos otorgados a amigos/familiares con seguimiento de abonos parciales y fechas acordadas, sin inflar el Saldo Actual), además del módulo independiente de **Mensualidades**.
 - **Movimientos Rápidos (`kv_transactions`) & Exportación Excel:**
   - Registro ágil por categoría, filtros combinables y descarga **CSV compatible con Excel** (UTF-8 BOM, `;`).
 
@@ -27,7 +27,7 @@
 ## Stack Tecnológico
 
 - **Frontend:** React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Lucide Icons + PWA (`manifest.webmanifest` + `sw.js`)
-- **Backend / Base de Datos:** Supabase (`kv_user_balances`, `kv_transactions`, `kv_debts`, `kv_subscriptions`, `kv_salary_config`, `kv_savings_goals` con RLS)
+- **Backend / Base de Datos:** Supabase (`kv_user_balances`, `kv_transactions`, `kv_debts`, `kv_loans_given`, `kv_subscriptions`, `kv_salary_config`, `kv_savings_goals` con RLS)
 - **Diseño:** Tema oscuro mobile-first (`#09090b`, `#12101c`) con acentos púrpura neón (`#9333ea`, `#a855f7`)
 
 ---

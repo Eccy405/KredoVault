@@ -1,34 +1,64 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Calendar,
   CheckCircle2,
   CreditCard,
+  HandCoins,
   Plus,
   RotateCcw,
   Trash2,
+  User,
 } from 'lucide-react';
-import { formatCOP, parseCOPInput } from '../lib/format';
-import type { KvDebt, KvTransaction, NewKvDebtInput } from '../types/database';
+import { formatCOP, formatShortDate, getTodayISO, parseCOPInput } from '../lib/format';
+import type {
+  DebtsSubTab,
+  KvDebt,
+  KvLoanGiven,
+  KvTransaction,
+  NewKvDebtInput,
+  NewKvLoanGivenInput,
+} from '../types/database';
 
 interface DebtsViewProps {
   debts: KvDebt[];
+  loansGiven: KvLoanGiven[];
   transactions: KvTransaction[];
   selectedMonth: string;
+  activeSubTab: DebtsSubTab;
+  onSubTabChange: (subTab: DebtsSubTab) => void;
   onAddDebt: (input: NewKvDebtInput) => Promise<unknown>;
   onPayInstallment: (debt: KvDebt) => Promise<unknown>;
   onDeleteDebt: (id: string) => Promise<void>;
+  onAddLoanGiven: (
+    input: NewKvLoanGivenInput,
+    deductFromCurrentBalance: boolean
+  ) => Promise<unknown>;
+  onRecordLoanRepayment: (
+    loan: KvLoanGiven,
+    amount: number,
+    addToCurrentBalance: boolean
+  ) => Promise<unknown>;
+  onDeleteLoanGiven: (id: string) => Promise<void>;
 }
 
 export function DebtsView({
   debts,
+  loansGiven,
   transactions,
   selectedMonth,
+  activeSubTab,
+  onSubTabChange,
   onAddDebt,
   onPayInstallment,
   onDeleteDebt,
+  onAddLoanGiven,
+  onRecordLoanRepayment,
+  onDeleteLoanGiven,
 }: DebtsViewProps) {
-  const [showForm, setShowForm] = useState(false);
+  // --- Estado "Lo que debo" (kv_debts) ---
+  const [showDebtForm, setShowDebtForm] = useState(false);
   const [name, setName] = useState('');
   const [creditor, setCreditor] = useState('');
   const [totalAmountInput, setTotalAmountInput] = useState('');
@@ -39,10 +69,30 @@ export function DebtsView({
   const [paidInstallments, setPaidInstallments] = useState('0');
   const [totalManualOverride, setTotalManualOverride] = useState(false);
   const [paidManualOverride, setPaidManualOverride] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [payingId, setPayingId] = useState<string | null>(null);
+  const [submittingDebt, setSubmittingDebt] = useState(false);
+  const [payingDebtId, setPayingDebtId] = useState<string | null>(null);
+
+  // --- Estado "Me deben" (kv_loans_given) ---
+  const [showLoanForm, setShowLoanForm] = useState(false);
+  const [borrowerName, setBorrowerName] = useState('');
+  const [loanDescription, setLoanDescription] = useState('');
+  const [loanTotalInput, setLoanTotalInput] = useState('');
+  const [loanRemainingInput, setLoanRemainingInput] = useState('');
+  const [loanDate, setLoanDate] = useState(getTodayISO());
+  const [loanDueDate, setLoanDueDate] = useState('');
+  const [deductFromBalance, setDeductFromBalance] = useState(false);
+  const [submittingLoan, setSubmittingLoan] = useState(false);
+
+  // Abono inline por préstamo
+  const [repayingLoanId, setRepayingLoanId] = useState<string | null>(null);
+  const [repayAmountInput, setRepayAmountInput] = useState('');
+  const [addRepayToBalance, setAddRepayToBalance] = useState(true);
+  const [savingRepayment, setSavingRepayment] = useState(false);
+
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const todayISO = getTodayISO();
 
   // Cálculo automático en tiempo real de Total de cuotas y Cuotas ya pagadas
   const autoInstallments = useMemo(() => {
@@ -57,7 +107,10 @@ export function DebtsView({
     const autoPaid =
       !hasRemaining || saldoPendiente > montoTotal
         ? 0
-        : Math.max(0, Math.min(autoTotal, Math.floor((montoTotal - saldoPendiente) / cuotaMensual)));
+        : Math.max(
+            0,
+            Math.min(autoTotal, Math.floor((montoTotal - saldoPendiente) / cuotaMensual))
+          );
 
     return { autoTotal, autoPaid };
   }, [totalAmountInput, remainingAmountInput, monthlyPaymentInput]);
@@ -79,6 +132,7 @@ export function DebtsView({
     effectiveTotalInstallments - effectivePaidInstallments
   );
 
+  // Métricas "Lo que debo"
   const paidDebtIdsThisMonth = new Set(
     transactions
       .filter((tx) => tx.date.startsWith(selectedMonth) && tx.debt_id)
@@ -86,15 +140,26 @@ export function DebtsView({
   );
 
   const activeDebts = debts.filter((d) => d.status === 'active' && d.remaining_amount > 0);
-
   const totalPendingDebt = activeDebts.reduce((acc, d) => acc + d.remaining_amount, 0);
-
   const totalMonthlyCommitment = activeDebts.reduce(
     (acc, d) => acc + Math.min(d.monthly_payment, d.remaining_amount),
     0
   );
 
-  const handleSubmit = async (e: FormEvent) => {
+  // Métricas "Me deben"
+  const activeLoans = loansGiven.filter((l) => l.status === 'active' && l.remaining_amount > 0);
+  const totalToCollect = activeLoans.reduce((acc, l) => acc + l.remaining_amount, 0);
+  const totalRecovered = loansGiven.reduce(
+    (acc, l) => acc + Math.max(0, l.total_amount - l.remaining_amount),
+    0
+  );
+
+  const showToast = (msg: string) => {
+    setFeedback(msg);
+    setTimeout(() => setFeedback(null), 4000);
+  };
+
+  const handleDebtSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
@@ -109,7 +174,7 @@ export function DebtsView({
       return;
     }
 
-    setSubmitting(true);
+    setSubmittingDebt(true);
     try {
       const clampedRemaining = Math.min(remaining, total);
       await onAddDebt({
@@ -133,73 +198,180 @@ export function DebtsView({
       setPaidInstallments('0');
       setTotalManualOverride(false);
       setPaidManualOverride(false);
-      setShowForm(false);
-      setFeedback('Deuda guardada en Supabase (kv_debts).');
-      setTimeout(() => setFeedback(null), 3500);
+      setShowDebtForm(false);
+      showToast('Deuda guardada correctamente.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo guardar la deuda.');
     } finally {
-      setSubmitting(false);
+      setSubmittingDebt(false);
     }
   };
 
-  const handlePay = async (debt: KvDebt) => {
+  const handlePayDebt = async (debt: KvDebt) => {
     setErrorMsg(null);
-    setPayingId(debt.id);
+    setPayingDebtId(debt.id);
     try {
       await onPayInstallment(debt);
       const amountPaid = Math.min(debt.monthly_payment, debt.remaining_amount);
-      setFeedback(
+      showToast(
         `Cuota de ${debt.name} (${formatCOP(amountPaid)}) descontada y registrada en Movimientos.`
       );
-      setTimeout(() => setFeedback(null), 4500);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago de cuota.');
     } finally {
-      setPayingId(null);
+      setPayingDebtId(null);
+    }
+  };
+
+  const handleLoanSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    const total = parseCOPInput(loanTotalInput);
+    const remaining = loanRemainingInput.trim() ? parseCOPInput(loanRemainingInput) : total;
+
+    if (!borrowerName.trim() || total <= 0) {
+      setErrorMsg('Ingresa el nombre de la persona y un monto prestado válido en COP.');
+      return;
+    }
+
+    setSubmittingLoan(true);
+    try {
+      const clampedRemaining = Math.min(remaining, total);
+      await onAddLoanGiven(
+        {
+          borrower_name: borrowerName.trim(),
+          description: loanDescription.trim() || null,
+          total_amount: total,
+          remaining_amount: clampedRemaining,
+          loan_date: loanDate,
+          due_date: loanDueDate.trim() || null,
+          status: clampedRemaining <= 0 ? 'paid' : 'active',
+        },
+        deductFromBalance
+      );
+      setBorrowerName('');
+      setLoanDescription('');
+      setLoanTotalInput('');
+      setLoanRemainingInput('');
+      setLoanDate(getTodayISO());
+      setLoanDueDate('');
+      setDeductFromBalance(false);
+      setShowLoanForm(false);
+      showToast(
+        deductFromBalance
+          ? `Préstamo a ${borrowerName.trim()} guardado y descontado de tu Saldo Actual.`
+          : `Préstamo a ${borrowerName.trim()} registrado en "Me deben".`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el préstamo.');
+    } finally {
+      setSubmittingLoan(false);
+    }
+  };
+
+  const handleRepaymentSubmit = async (loan: KvLoanGiven) => {
+    const amount = parseCOPInput(repayAmountInput);
+    if (amount <= 0) return;
+
+    setErrorMsg(null);
+    setSavingRepayment(true);
+    try {
+      const effective = Math.min(amount, loan.remaining_amount);
+      await onRecordLoanRepayment(loan, effective, addRepayToBalance);
+      setRepayingLoanId(null);
+      setRepayAmountInput('');
+      showToast(
+        addRepayToBalance
+          ? `Abono de ${loan.borrower_name} (${formatCOP(effective)}) sumado a tu Saldo Actual.`
+          : `Abono de ${loan.borrower_name} (${formatCOP(effective)}) descontado del saldo pendiente.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el abono.');
+    } finally {
+      setSavingRepayment(false);
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {/* Header + Sub-tabs */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-purple-400">
-            Créditos, Tarjetas y Préstamos (Cuotas Finitas)
+            {activeSubTab === 'debo'
+              ? 'Créditos, Tarjetas y Préstamos (Cuotas Finitas)'
+              : 'Préstamos Otorgados a Amigos o Familiares'}
           </p>
           <h2 className="text-2xl font-bold text-white tracking-tight">
-            Deudas y Cuotas
+            {activeSubTab === 'debo' ? 'Deudas y Cuotas' : 'Me Deben'}
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowForm((v) => !v)}
-          className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5"
-        >
-          <Plus className="w-4 h-4" />
-          {showForm ? 'Cerrar formulario' : 'Nueva deuda'}
-        </button>
+
+        {activeSubTab === 'debo' ? (
+          <button
+            type="button"
+            onClick={() => setShowDebtForm((v) => !v)}
+            className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {showDebtForm ? 'Cerrar formulario' : 'Nueva deuda'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowLoanForm((v) => !v)}
+            className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {showLoanForm ? 'Cerrar formulario' : 'Nuevo préstamo'}
+          </button>
+        )}
       </div>
 
-      {/* Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="vault-card rounded-2xl p-4">
-          <p className="text-xs text-zinc-400 uppercase font-semibold">Saldo Total Pendiente</p>
-          <p className="text-xl font-bold text-white mt-1">{formatCOP(totalPendingDebt)}</p>
-        </div>
-        <div className="vault-card-glow rounded-2xl p-4">
-          <p className="text-xs text-purple-200 uppercase font-semibold">Compromiso Mensual</p>
-          <p className="text-xl font-bold text-purple-300 mt-1">
-            {formatCOP(totalMonthlyCommitment)}
-          </p>
-        </div>
-        <div className="vault-card rounded-2xl p-4">
-          <p className="text-xs text-zinc-400 uppercase font-semibold">Deudas Activas</p>
-          <p className="text-xl font-bold text-white mt-1">
-            {activeDebts.length} de {debts.length}
-          </p>
-        </div>
+      {/* Segmented Sub-tabs: Lo que debo / Me deben */}
+      <div className="grid grid-cols-2 p-1 rounded-2xl bg-[#12101c] border border-purple-500/20 max-w-md">
+        <button
+          type="button"
+          onClick={() => {
+            onSubTabChange('debo');
+            setErrorMsg(null);
+          }}
+          className={`min-h-[44px] py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer ${
+            activeSubTab === 'debo'
+              ? 'bg-purple-600/30 text-white border border-purple-500/45 shadow-sm'
+              : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+          }`}
+        >
+          <CreditCard className="w-4 h-4 shrink-0" />
+          <span>Lo que debo</span>
+          {activeDebts.length > 0 && (
+            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-purple-500/25 text-purple-200">
+              {activeDebts.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onSubTabChange('me-deben');
+            setErrorMsg(null);
+          }}
+          className={`min-h-[44px] py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer ${
+            activeSubTab === 'me-deben'
+              ? 'bg-emerald-600/25 text-white border border-emerald-500/45 shadow-sm'
+              : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+          }`}
+        >
+          <HandCoins className="w-4 h-4 shrink-0" />
+          <span>Me deben</span>
+          {activeLoans.length > 0 && (
+            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200">
+              {activeLoans.length}
+            </span>
+          )}
+        </button>
       </div>
 
       {feedback && (
@@ -215,360 +387,730 @@ export function DebtsView({
         </div>
       )}
 
-      {/* New Debt Form */}
-      {showForm && (
-        <form onSubmit={handleSubmit} className="vault-card rounded-2xl p-5 space-y-4">
-          <h3 className="text-base font-semibold text-white">Registrar Deuda o Compromiso</h3>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Nombre de la deuda *</label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Ej. Compra Monitor, Crédito Moto"
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              />
+      {/* ==================================================================== */}
+      {/* SUB-PESTAÑA 1: LO QUE DEBO (kv_debts)                                */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'debo' && (
+        <div className="space-y-6">
+          {/* Summary Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="vault-card rounded-2xl p-4">
+              <p className="text-xs text-zinc-400 uppercase font-semibold">Saldo Total Pendiente</p>
+              <p className="text-xl font-bold text-white mt-1 tabular-nums break-words">
+                {formatCOP(totalPendingDebt)}
+              </p>
             </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Acreedor / Entidad *</label>
-              <input
-                type="text"
-                required
-                value={creditor}
-                onChange={(e) => setCreditor(e.target.value)}
-                placeholder="Ej. Nu Colombia, Bancolombia, Sistecrédito"
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              />
+            <div className="vault-card-glow rounded-2xl p-4">
+              <p className="text-xs text-purple-200 uppercase font-semibold">Compromiso Mensual</p>
+              <p className="text-xl font-bold text-purple-300 mt-1 tabular-nums break-words">
+                {formatCOP(totalMonthlyCommitment)}
+              </p>
             </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Cuota Mensual (COP) *</label>
-              <input
-                type="text"
-                inputMode="numeric"
-                required
-                value={monthlyPaymentInput}
-                onChange={(e) => setMonthlyPaymentInput(e.target.value)}
-                placeholder="Ej. 250000"
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              />
-              {monthlyPaymentInput && (
-                <p className="text-[11px] text-purple-300">
-                  {formatCOP(parseCOPInput(monthlyPaymentInput))}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">
-                Monto Total Inicial (COP) *
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                required
-                value={totalAmountInput}
-                onChange={(e) => setTotalAmountInput(e.target.value)}
-                placeholder="Ej. 1800000"
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              />
-              {totalAmountInput && (
-                <p className="text-[11px] text-purple-300">
-                  {formatCOP(parseCOPInput(totalAmountInput))}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">
-                Saldo Pendiente Actual (COP)
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={remainingAmountInput}
-                onChange={(e) => setRemainingAmountInput(e.target.value)}
-                placeholder="Igual al total si es nueva"
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              />
-              {remainingAmountInput && (
-                <p className="text-[11px] text-purple-300">
-                  {formatCOP(parseCOPInput(remainingAmountInput))}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Día de corte / pago (1-31)</label>
-              <input
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={31}
-                required
-                value={dueDay}
-                onChange={(e) => setDueDay(e.target.value)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-zinc-300">Total de cuotas</label>
-                {autoInstallments && !totalManualOverride && (
-                  <span className="text-[10px] font-medium text-purple-300">
-                    Calculado automáticamente
-                  </span>
-                )}
-                {autoInstallments && totalManualOverride && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTotalManualOverride(false);
-                      setTotalInstallments(String(autoInstallments.autoTotal));
-                    }}
-                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Recalcular
-                  </button>
-                )}
-              </div>
-              <input
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={360}
-                required
-                value={totalInstallments}
-                onChange={(e) => {
-                  setTotalManualOverride(true);
-                  setTotalInstallments(e.target.value);
-                }}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-zinc-300">Cuotas ya pagadas</label>
-                {autoInstallments && !paidManualOverride && (
-                  <span className="text-[10px] font-medium text-purple-300">
-                    Calculado automáticamente
-                  </span>
-                )}
-                {autoInstallments && paidManualOverride && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaidManualOverride(false);
-                      setPaidInstallments(String(autoInstallments.autoPaid));
-                    }}
-                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Recalcular
-                  </button>
-                )}
-              </div>
-              <input
-                type="number"
-                inputMode="numeric"
-                min={0}
-                max={360}
-                value={paidInstallments}
-                onChange={(e) => {
-                  setPaidManualOverride(true);
-                  setPaidInstallments(e.target.value);
-                }}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5"
-              />
+            <div className="vault-card rounded-2xl p-4">
+              <p className="text-xs text-zinc-400 uppercase font-semibold">Deudas Activas</p>
+              <p className="text-xl font-bold text-white mt-1">
+                {activeDebts.length} de {debts.length}
+              </p>
             </div>
           </div>
 
-          {effectiveTotalInstallments > 0 && (
-            <div className="rounded-xl bg-[#0b0a12] border border-purple-500/20 px-3.5 py-2.5 text-xs text-zinc-300 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                <strong className="text-white">{effectiveTotalInstallments}</strong>{' '}
-                {effectiveTotalInstallments === 1 ? 'cuota total' : 'cuotas totales'} ·{' '}
-                <strong className="text-emerald-400">{effectivePaidInstallments}</strong>{' '}
-                {effectivePaidInstallments === 1 ? 'pagada' : 'pagadas'} ·{' '}
-                {remainingInstallmentsCount > 0 ? (
-                  <>
-                    Te faltan{' '}
-                    <strong className="text-purple-300">
-                      {remainingInstallmentsCount}{' '}
-                      {remainingInstallmentsCount === 1 ? 'cuota' : 'cuotas'}
-                    </strong>
-                  </>
-                ) : (
-                  <strong className="text-emerald-400">Cuotas completadas</strong>
-                )}
-              </span>
-              {(totalManualOverride || paidManualOverride) && autoInstallments && (
+          {/* New Debt Form */}
+          {showDebtForm && (
+            <form onSubmit={handleDebtSubmit} className="vault-card rounded-2xl p-5 space-y-4">
+              <h3 className="text-base font-semibold text-white">Registrar Deuda o Compromiso</h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">Nombre de la deuda *</label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Ej. Compra Monitor, Crédito Moto"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">Acreedor / Entidad *</label>
+                  <input
+                    type="text"
+                    required
+                    value={creditor}
+                    onChange={(e) => setCreditor(e.target.value)}
+                    placeholder="Ej. Nu Colombia, Bancolombia, Sistecrédito"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">Cuota Mensual (COP) *</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={monthlyPaymentInput}
+                    onChange={(e) => setMonthlyPaymentInput(e.target.value)}
+                    placeholder="Ej. 100000"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                  {monthlyPaymentInput && (
+                    <p className="text-[11px] text-purple-300">
+                      {formatCOP(parseCOPInput(monthlyPaymentInput))}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Monto Total Inicial (COP) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={totalAmountInput}
+                    onChange={(e) => setTotalAmountInput(e.target.value)}
+                    placeholder="Ej. 600000"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                  {totalAmountInput && (
+                    <p className="text-[11px] text-purple-300">
+                      {formatCOP(parseCOPInput(totalAmountInput))}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Saldo Pendiente Actual (COP)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={remainingAmountInput}
+                    onChange={(e) => setRemainingAmountInput(e.target.value)}
+                    placeholder="Igual al total si es nueva"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                  {remainingAmountInput && (
+                    <p className="text-[11px] text-purple-300">
+                      {formatCOP(parseCOPInput(remainingAmountInput))}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Día de corte / pago (1-31)
+                  </label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={31}
+                    required
+                    value={dueDay}
+                    onChange={(e) => setDueDay(e.target.value)}
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-zinc-300">Total de cuotas</label>
+                    {autoInstallments && !totalManualOverride && (
+                      <span className="text-[10px] font-medium text-purple-300">
+                        Calculado automáticamente
+                      </span>
+                    )}
+                    {autoInstallments && totalManualOverride && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTotalManualOverride(false);
+                          setTotalInstallments(String(autoInstallments.autoTotal));
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Recalcular
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={360}
+                    required
+                    value={totalInstallments}
+                    onChange={(e) => {
+                      setTotalManualOverride(true);
+                      setTotalInstallments(e.target.value);
+                    }}
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-zinc-300">Cuotas ya pagadas</label>
+                    {autoInstallments && !paidManualOverride && (
+                      <span className="text-[10px] font-medium text-purple-300">
+                        Calculado automáticamente
+                      </span>
+                    )}
+                    {autoInstallments && paidManualOverride && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaidManualOverride(false);
+                          setPaidInstallments(String(autoInstallments.autoPaid));
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Recalcular
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={360}
+                    value={paidInstallments}
+                    onChange={(e) => {
+                      setPaidManualOverride(true);
+                      setPaidInstallments(e.target.value);
+                    }}
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+              </div>
+
+              {effectiveTotalInstallments > 0 && (
+                <div className="rounded-xl bg-[#0b0a12] border border-purple-500/20 px-3.5 py-2.5 text-xs text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong className="text-white">{effectiveTotalInstallments}</strong>{' '}
+                    {effectiveTotalInstallments === 1 ? 'cuota total' : 'cuotas totales'} ·{' '}
+                    <strong className="text-emerald-400">{effectivePaidInstallments}</strong>{' '}
+                    {effectivePaidInstallments === 1 ? 'pagada' : 'pagadas'} ·{' '}
+                    {remainingInstallmentsCount > 0 ? (
+                      <>
+                        Te faltan{' '}
+                        <strong className="text-purple-300">
+                          {remainingInstallmentsCount}{' '}
+                          {remainingInstallmentsCount === 1 ? 'cuota' : 'cuotas'}
+                        </strong>
+                      </>
+                    ) : (
+                      <strong className="text-emerald-400">Cuotas completadas</strong>
+                    )}
+                  </span>
+                  {(totalManualOverride || paidManualOverride) && autoInstallments && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTotalManualOverride(false);
+                        setPaidManualOverride(false);
+                        setTotalInstallments(String(autoInstallments.autoTotal));
+                        setPaidInstallments(String(autoInstallments.autoPaid));
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Restaurar cálculo automático
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setTotalManualOverride(false);
-                    setPaidManualOverride(false);
-                    setTotalInstallments(String(autoInstallments.autoTotal));
-                    setPaidInstallments(String(autoInstallments.autoPaid));
-                  }}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                  onClick={() => setShowDebtForm(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl text-sm text-zinc-400 hover:text-white transition-colors cursor-pointer"
                 >
-                  <RotateCcw className="w-3 h-3" />
-                  Restaurar cálculo automático
+                  Cancelar
                 </button>
-              )}
-            </div>
+                <button
+                  type="submit"
+                  disabled={submittingDebt}
+                  className="neon-button px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {submittingDebt ? 'Guardando...' : 'Guardar Deuda'}
+                </button>
+              </div>
+            </form>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setShowForm(false)}
-              className="px-4 py-2 rounded-xl text-sm text-zinc-400 hover:text-white transition-colors"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="neon-button px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50"
-            >
-              {submitting ? 'Guardando...' : 'Guardar Deuda'}
-            </button>
-          </div>
-        </form>
-      )}
+          {/* Debts List */}
+          {debts.length === 0 ? (
+            <div className="vault-card rounded-2xl p-10 text-center space-y-2">
+              <CreditCard className="w-8 h-8 text-purple-400 mx-auto opacity-80" />
+              <p className="text-base font-semibold text-white">Sin deudas registradas</p>
+              <p className="text-sm text-zinc-400">
+                Registra tus tarjetas, créditos o préstamos para llevar el control de cuotas y saldo
+                pendiente.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {debts.map((debt) => {
+                const isPaidOff = debt.status === 'paid' || debt.remaining_amount <= 0;
+                const paidThisMonth = paidDebtIdsThisMonth.has(debt.id);
+                const paidAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
+                const progress =
+                  debt.total_amount > 0
+                    ? Math.min(100, Math.round((paidAmount / debt.total_amount) * 100))
+                    : 100;
 
-      {/* Debts List */}
-      {debts.length === 0 ? (
-        <div className="vault-card rounded-2xl p-10 text-center space-y-2">
-          <CreditCard className="w-8 h-8 text-purple-400 mx-auto opacity-80" />
-          <p className="text-base font-semibold text-white">Sin deudas registradas</p>
-          <p className="text-sm text-zinc-400">
-            Registra tus tarjetas, créditos o compromisos mensuales para calcular tu Saldo Real
-            Libre.
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {debts.map((debt) => {
-            const isPaidOff = debt.status === 'paid' || debt.remaining_amount <= 0;
-            const paidThisMonth = paidDebtIdsThisMonth.has(debt.id);
-            const paidAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
-            const progress =
-              debt.total_amount > 0
-                ? Math.min(100, Math.round((paidAmount / debt.total_amount) * 100))
-                : 100;
+                return (
+                  <article
+                    key={debt.id}
+                    className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-base font-bold text-white">{debt.name}</h3>
+                            {isPaidOff ? (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                Liquidada
+                              </span>
+                            ) : paidThisMonth ? (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                Pagada este mes
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                                Activa
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-zinc-400 mt-1 inline-flex items-center gap-1.5">
+                            <Building2 className="w-3.5 h-3.5 text-purple-400" />
+                            {debt.creditor}
+                          </p>
+                        </div>
 
-            return (
-              <article
-                key={debt.id}
-                className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-base font-bold text-white">{debt.name}</h3>
-                        {isPaidOff ? (
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                            Liquidada
-                          </span>
-                        ) : paidThisMonth ? (
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                            Pagada este mes
-                          </span>
-                        ) : (
-                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                            Activa
-                          </span>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteDebt(debt.id)}
+                          title="Eliminar deuda"
+                          className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
-                      <p className="text-xs text-zinc-400 mt-1 inline-flex items-center gap-1.5">
-                        <Building2 className="w-3.5 h-3.5 text-purple-400" />
-                        {debt.creditor}
-                      </p>
+
+                      <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#0b0a12] border border-purple-500/15 p-3">
+                        <div>
+                          <p className="text-[11px] text-zinc-500">Cuota Mensual</p>
+                          <p className="text-sm font-bold text-purple-300 tabular-nums">
+                            {formatCOP(debt.monthly_payment)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] text-zinc-500">Saldo Pendiente</p>
+                          <p className="text-sm font-bold text-white tabular-nums">
+                            {formatCOP(debt.remaining_amount)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs text-zinc-400">
+                          <span>
+                            Pagado: {formatCOP(paidAmount, false)} /{' '}
+                            {formatCOP(debt.total_amount, false)}
+                          </span>
+                          <span className="font-semibold text-purple-300">{progress}%</span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-purple-600 to-fuchsia-400"
+                            style={{ width: `${progress}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs text-zinc-400">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 text-purple-400" />
+                          Día de corte/pago: <strong className="text-zinc-200">{debt.due_day}</strong>
+                        </span>
+                        <span>
+                          Cuotas:{' '}
+                          <strong className="text-zinc-200">
+                            {debt.paid_installments} / {debt.total_installments}
+                          </strong>
+                        </span>
+                      </div>
                     </div>
 
                     <button
                       type="button"
-                      onClick={() => void onDeleteDebt(debt.id)}
-                      title="Eliminar deuda"
-                      className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                      disabled={isPaidOff || payingDebtId === debt.id}
+                      onClick={() => void handlePayDebt(debt)}
+                      className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      {isPaidOff
+                        ? 'Deuda liquidada'
+                        : payingDebtId === debt.id
+                          ? 'Registrando pago...'
+                          : 'Registrar Pago de Cuota'}
                     </button>
-                  </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
-                  {/* Numbers */}
-                  <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#0b0a12] border border-purple-500/15 p-3">
-                    <div>
-                      <p className="text-[11px] text-zinc-500">Cuota Mensual</p>
-                      <p className="text-sm font-bold text-purple-300">
-                        {formatCOP(debt.monthly_payment)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-zinc-500">Saldo Pendiente</p>
-                      <p className="text-sm font-bold text-white">
-                        {formatCOP(debt.remaining_amount)}
-                      </p>
-                    </div>
-                  </div>
+      {/* ==================================================================== */}
+      {/* SUB-PESTAÑA 2: ME DEBEN (kv_loans_given)                             */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'me-deben' && (
+        <div className="space-y-6">
+          {/* Summary Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="vault-card-glow rounded-2xl p-4">
+              <p className="text-xs text-purple-200 uppercase font-semibold">Total por Cobrar</p>
+              <p className="text-xl font-extrabold text-emerald-400 mt-1 tabular-nums break-words">
+                {formatCOP(totalToCollect)}
+              </p>
+            </div>
+            <div className="vault-card rounded-2xl p-4">
+              <p className="text-xs text-zinc-400 uppercase font-semibold">Préstamos Activos</p>
+              <p className="text-xl font-bold text-white mt-1">
+                {activeLoans.length} de {loansGiven.length}
+              </p>
+            </div>
+            <div className="vault-card rounded-2xl p-4">
+              <p className="text-xs text-zinc-400 uppercase font-semibold">Total Recuperado</p>
+              <p className="text-xl font-bold text-purple-300 mt-1 tabular-nums break-words">
+                {formatCOP(totalRecovered)}
+              </p>
+            </div>
+          </div>
 
-                  {/* Progress */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs text-zinc-400">
-                      <span>
-                        Pagado: {formatCOP(paidAmount, false)} /{' '}
-                        {formatCOP(debt.total_amount, false)}
-                      </span>
-                      <span className="font-semibold text-purple-300">{progress}%</span>
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-purple-600 to-fuchsia-400 transition-all duration-300"
-                        style={{ width: `${progress}%` }}
-                      />
-                    </div>
-                  </div>
+          {/* New Loan Form */}
+          {showLoanForm && (
+            <form onSubmit={handleLoanSubmit} className="vault-card rounded-2xl p-5 space-y-4">
+              <h3 className="text-base font-semibold text-white">Registrar Préstamo Otorgado</h3>
 
-                  <div className="flex items-center justify-between text-xs text-zinc-400">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-purple-400" />
-                      Día de corte/pago: <strong className="text-zinc-200">{debt.due_day}</strong>
-                    </span>
-                    <span>
-                      Cuotas:{' '}
-                      <strong className="text-zinc-200">
-                        {debt.paid_installments} / {debt.total_installments}
-                      </strong>
-                    </span>
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">Persona *</label>
+                  <input
+                    type="text"
+                    required
+                    value={borrowerName}
+                    onChange={(e) => setBorrowerName(e.target.value)}
+                    placeholder="Ej. Carlos, Hermano, Juan"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
                 </div>
 
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">Motivo (opcional)</label>
+                  <input
+                    type="text"
+                    value={loanDescription}
+                    onChange={(e) => setLoanDescription(e.target.value)}
+                    placeholder="Ej. Pasajes, almuerzo, préstamo urgente"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Monto prestado (COP) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={loanTotalInput}
+                    onChange={(e) => setLoanTotalInput(e.target.value)}
+                    placeholder="Ej. 150000"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                  {loanTotalInput && (
+                    <p className="text-[11px] text-purple-300">
+                      {formatCOP(parseCOPInput(loanTotalInput))}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Saldo pendiente actual (COP)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={loanRemainingInput}
+                    onChange={(e) => setLoanRemainingInput(e.target.value)}
+                    placeholder="Igual al monto prestado si no han abonado"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                  {loanRemainingInput && (
+                    <p className="text-[11px] text-purple-300">
+                      {formatCOP(parseCOPInput(loanRemainingInput))}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">Fecha del préstamo</label>
+                  <input
+                    type="date"
+                    required
+                    value={loanDate}
+                    onChange={(e) => setLoanDate(e.target.value)}
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Fecha acordada de pago (opcional)
+                  </label>
+                  <input
+                    type="date"
+                    value={loanDueDate}
+                    onChange={(e) => setLoanDueDate(e.target.value)}
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs sm:text-sm text-zinc-300 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={deductFromBalance}
+                  onChange={(e) => setDeductFromBalance(e.target.checked)}
+                  className="w-4 h-4 accent-purple-600"
+                />
+                Descontar de mi Saldo Actual hoy (registra un egreso en «Préstamo otorgado»)
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  disabled={isPaidOff || payingId === debt.id}
-                  onClick={() => void handlePay(debt)}
-                  className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed"
+                  onClick={() => setShowLoanForm(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl text-sm text-zinc-400 hover:text-white transition-colors cursor-pointer"
                 >
-                  {isPaidOff
-                    ? 'Deuda liquidada'
-                    : payingId === debt.id
-                      ? 'Registrando pago...'
-                      : 'Registrar Pago de Cuota'}
+                  Cancelar
                 </button>
-              </article>
-            );
-          })}
+                <button
+                  type="submit"
+                  disabled={submittingLoan}
+                  className="neon-button px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {submittingLoan ? 'Guardando...' : 'Guardar Préstamo'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Loans List */}
+          {loansGiven.length === 0 ? (
+            <div className="vault-card rounded-2xl p-10 text-center space-y-2">
+              <HandCoins className="w-8 h-8 text-emerald-400 mx-auto opacity-80" />
+              <p className="text-base font-semibold text-white">Sin préstamos por cobrar</p>
+              <p className="text-sm text-zinc-400">
+                Registra aquí el dinero que prestas a amigos o familiares para hacer seguimiento a
+                sus abonos sin mezclarlos con tu dinero disponible.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {loansGiven.map((loan) => {
+                const isPaidOff = loan.status === 'paid' || loan.remaining_amount <= 0;
+                const isOverdue = Boolean(!isPaidOff && loan.due_date && loan.due_date < todayISO);
+                const recovered = Math.max(0, loan.total_amount - loan.remaining_amount);
+                const progress =
+                  loan.total_amount > 0
+                    ? Math.min(100, Math.round((recovered / loan.total_amount) * 100))
+                    : 100;
+                const isRepayingThis = repayingLoanId === loan.id;
+
+                return (
+                  <article
+                    key={loan.id}
+                    className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-4 ${
+                      isOverdue ? 'border-amber-500/40' : ''
+                    }`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-base font-bold text-white inline-flex items-center gap-1.5">
+                              <User className="w-4 h-4 text-purple-400 shrink-0" />
+                              <span className="truncate">{loan.borrower_name}</span>
+                            </h3>
+                            {isPaidOff ? (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                Pagado
+                              </span>
+                            ) : isOverdue ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35">
+                                <AlertTriangle className="w-3 h-3" />
+                                Vencido
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                                Activo
+                              </span>
+                            )}
+                          </div>
+                          {loan.description && (
+                            <p className="text-xs text-zinc-400 mt-1">{loan.description}</p>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteLoanGiven(loan.id)}
+                          title="Eliminar préstamo"
+                          className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#0b0a12] border border-purple-500/15 p-3">
+                        <div>
+                          <p className="text-[11px] text-zinc-500">Me deben aún</p>
+                          <p className="text-sm font-bold text-emerald-400 tabular-nums">
+                            {formatCOP(loan.remaining_amount)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] text-zinc-500">Monto prestado</p>
+                          <p className="text-sm font-bold text-white tabular-nums">
+                            {formatCOP(loan.total_amount)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Recovery Progress */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs text-zinc-400">
+                          <span>
+                            Recuperado: {formatCOP(recovered, false)} /{' '}
+                            {formatCOP(loan.total_amount, false)}
+                          </span>
+                          <span className="font-semibold text-emerald-300">{progress}%</span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-purple-400"
+                            style={{ width: `${progress}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-xs text-zinc-400 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 text-purple-400" />
+                          Prestado: <strong className="text-zinc-200">{formatShortDate(loan.loan_date)}</strong>
+                        </span>
+                        {loan.due_date && (
+                          <span className={isOverdue ? 'text-rose-300 font-semibold' : ''}>
+                            Pago acordado:{' '}
+                            <strong className={isOverdue ? 'text-rose-200' : 'text-zinc-200'}>
+                              {formatShortDate(loan.due_date)}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Inline Repayment Form */}
+                    {isRepayingThis ? (
+                      <div className="rounded-xl bg-[#0b0a12] border border-purple-500/35 p-3.5 space-y-3">
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium text-zinc-300">
+                            Monto del abono (COP)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            autoFocus
+                            value={repayAmountInput}
+                            onChange={(e) => setRepayAmountInput(e.target.value)}
+                            placeholder="Ej. 50000"
+                            className="vault-input w-full rounded-lg px-3 py-2"
+                          />
+                          {repayAmountInput && (
+                            <p className="text-[11px] text-emerald-300">
+                              {formatCOP(
+                                Math.min(parseCOPInput(repayAmountInput), loan.remaining_amount)
+                              )}
+                            </p>
+                          )}
+                        </div>
+
+                        <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={addRepayToBalance}
+                            onChange={(e) => setAddRepayToBalance(e.target.checked)}
+                            className="w-4 h-4 accent-purple-600"
+                          />
+                          Sumar a mi Saldo Actual (registra ingreso «Préstamo cobrado»)
+                        </label>
+
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRepayingLoanId(null);
+                              setRepayAmountInput('');
+                            }}
+                            className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingRepayment || parseCOPInput(repayAmountInput) <= 0}
+                            onClick={() => void handleRepaymentSubmit(loan)}
+                            className="neon-button px-4 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-45 cursor-pointer"
+                          >
+                            {savingRepayment ? 'Guardando...' : 'Confirmar abono'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isPaidOff}
+                        onClick={() => {
+                          setRepayingLoanId(loan.id);
+                          setRepayAmountInput(String(Math.round(loan.remaining_amount)));
+                          setAddRepayToBalance(true);
+                        }}
+                        className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {isPaidOff ? 'Préstamo pagado' : 'Registrar abono'}
+                      </button>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

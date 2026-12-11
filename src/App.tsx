@@ -24,7 +24,12 @@ import { usePwaInstall } from './hooks/usePwaInstall';
 import { getCurrentMonthKey } from './lib/format';
 import { buildUrlForTab, parseCurrentRoute } from './lib/routes';
 import { supabase } from './lib/supabase';
-import type { ActiveTab, TransactionFilterOptions } from './types/database';
+import type {
+  ActiveTab,
+  DebtsSubTab,
+  NavigateOptions,
+  TransactionFilterOptions,
+} from './types/database';
 
 const NAV_ITEMS: Array<{
   id: ActiveTab;
@@ -44,6 +49,9 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => parseCurrentRoute().tab);
+  const [debtsSubTab, setDebtsSubTab] = useState<DebtsSubTab>(
+    () => parseCurrentRoute().debtsSubTab
+  );
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
   const [txFilter, setTxFilter] = useState<TransactionFilterOptions | null>(
     () => parseCurrentRoute().txFilter
@@ -56,16 +64,22 @@ export default function App() {
     const initial = parseCurrentRoute();
     if (initial.needsCanonicalReplace) {
       window.history.replaceState(
-        { tab: initial.tab, txFilter: initial.txFilter },
+        { tab: initial.tab, txFilter: initial.txFilter, debtsSubTab: initial.debtsSubTab },
         '',
-        buildUrlForTab(initial.tab, initial.txFilter)
+        buildUrlForTab(initial.tab, {
+          ...(initial.txFilter ?? {}),
+          debtsSubTab: initial.debtsSubTab,
+        })
       );
     }
 
     const handlePopState = () => {
       const next = parseCurrentRoute();
       setActiveTab(next.tab);
-      setTxFilter(next.txFilter ?? (next.tab === 'transactions' ? { type: 'all', category: 'all' } : null));
+      setDebtsSubTab(next.debtsSubTab);
+      setTxFilter(
+        next.txFilter ?? (next.tab === 'transactions' ? { type: 'all', category: 'all' } : null)
+      );
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -98,20 +112,38 @@ export default function App() {
   }, []);
 
   const handleNavigate = useCallback(
-    (tab: ActiveTab, filter?: TransactionFilterOptions) => {
-      const nextFilter =
-        tab === 'transactions' ? (filter ? { ...filter } : { type: 'all' as const, category: 'all' }) : null;
-      const targetUrl = buildUrlForTab(tab, nextFilter);
+    (tab: ActiveTab, options?: NavigateOptions) => {
+      const nextFilter: TransactionFilterOptions | null =
+        tab === 'transactions'
+          ? {
+              type: options?.type ?? 'all',
+              category: options?.category ?? 'all',
+            }
+          : null;
+      const nextDebtsSubTab: DebtsSubTab =
+        tab === 'debts' ? (options?.debtsSubTab ?? 'debo') : 'debo';
+
+      const targetUrl = buildUrlForTab(tab, {
+        ...(nextFilter ?? {}),
+        debtsSubTab: nextDebtsSubTab,
+      });
       const currentUrl = `${window.location.pathname}${window.location.search}`;
 
       if (currentUrl !== targetUrl) {
-        window.history.pushState({ tab, txFilter: nextFilter }, '', targetUrl);
+        window.history.pushState(
+          { tab, txFilter: nextFilter, debtsSubTab: nextDebtsSubTab },
+          '',
+          targetUrl
+        );
       }
 
       if (tab === 'transactions') {
         setTxFilter(nextFilter);
       } else {
         setTxFilter(null);
+      }
+      if (tab === 'debts') {
+        setDebtsSubTab(nextDebtsSubTab);
       }
       setActiveTab(tab);
     },
@@ -124,6 +156,7 @@ export default function App() {
   const {
     transactions,
     debts,
+    loansGiven,
     subscriptions,
     savingsGoals,
     salaryConfig,
@@ -138,6 +171,9 @@ export default function App() {
     addDebt,
     removeDebt,
     payDebtInstallment,
+    addLoanGiven,
+    recordLoanRepayment,
+    removeLoanGiven,
     addSubscription,
     editSubscription,
     toggleSubscriptionActive,
@@ -344,11 +380,17 @@ export default function App() {
             {activeTab === 'debts' && (
               <DebtsView
                 debts={debts}
+                loansGiven={loansGiven}
                 transactions={transactions}
                 selectedMonth={selectedMonth}
+                activeSubTab={debtsSubTab}
+                onSubTabChange={(subTab) => handleNavigate('debts', { debtsSubTab: subTab })}
                 onAddDebt={addDebt}
                 onPayInstallment={(debt) => payDebtInstallment(debt)}
                 onDeleteDebt={removeDebt}
+                onAddLoanGiven={addLoanGiven}
+                onRecordLoanRepayment={recordLoanRepayment}
+                onDeleteLoanGiven={removeLoanGiven}
               />
             )}
 

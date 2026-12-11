@@ -1,12 +1,14 @@
 import { supabase } from './supabase';
 import type {
   KvDebt,
+  KvLoanGiven,
   KvSalaryConfig,
   KvSavingsGoal,
   KvSubscription,
   KvTransaction,
   KvUserBalances,
   NewKvDebtInput,
+  NewKvLoanGivenInput,
   NewKvSavingsGoalInput,
   NewKvSubscriptionInput,
   NewKvTransactionInput,
@@ -36,6 +38,7 @@ async function getAuthenticatedUserId(): Promise<string> {
 export async function fetchAllKvData(): Promise<{
   transactions: KvTransaction[];
   debts: KvDebt[];
+  loansGiven: KvLoanGiven[];
   subscriptions: KvSubscription[];
   savingsGoals: KvSavingsGoal[];
   salaryConfig: KvSalaryConfig | null;
@@ -44,7 +47,7 @@ export async function fetchAllKvData(): Promise<{
   const client = requireSupabase();
   const userId = await getAuthenticatedUserId();
 
-  const [txRes, debtRes, subRes, goalRes, salaryRes, balancesRes] = await Promise.all([
+  const [txRes, debtRes, loansRes, subRes, goalRes, salaryRes, balancesRes] = await Promise.all([
     client
       .from('kv_transactions')
       .select('id, user_id, type, category, description, amount, date, debt_id, created_at')
@@ -58,6 +61,14 @@ export async function fetchAllKvData(): Promise<{
       )
       .eq('user_id', userId)
       .order('due_day', { ascending: true }),
+    client
+      .from('kv_loans_given')
+      .select(
+        'id, user_id, borrower_name, description, total_amount, remaining_amount, loan_date, due_date, status, created_at'
+      )
+      .eq('user_id', userId)
+      .order('loan_date', { ascending: false })
+      .order('created_at', { ascending: false }),
     client
       .from('kv_subscriptions')
       .select(
@@ -86,6 +97,7 @@ export async function fetchAllKvData(): Promise<{
 
   if (txRes.error) throw txRes.error;
   if (debtRes.error) throw debtRes.error;
+  if (loansRes.error) throw loansRes.error;
   if (subRes.error) throw subRes.error;
   if (goalRes.error) throw goalRes.error;
   if (salaryRes.error) throw salaryRes.error;
@@ -131,6 +143,11 @@ export async function fetchAllKvData(): Promise<{
       paid_installments: Number(row.paid_installments),
       due_day: Number(row.due_day),
     })) as KvDebt[],
+    loansGiven: (loansRes.data ?? []).map((row) => ({
+      ...row,
+      total_amount: Number(row.total_amount),
+      remaining_amount: Number(row.remaining_amount),
+    })) as KvLoanGiven[],
     subscriptions: (subRes.data ?? []).map((row) => ({
       ...row,
       monthly_amount: Number(row.monthly_amount),
@@ -486,4 +503,79 @@ export async function upsertKvUserBalances(
     initial_balance: Number(data.initial_balance),
     savings_balance: Number(data.savings_balance),
   } as KvUserBalances;
+}
+
+export async function createKvLoanGiven(input: NewKvLoanGivenInput): Promise<KvLoanGiven> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const remaining = Math.max(0, Math.round(input.remaining_amount));
+  const status = input.status ?? (remaining <= 0 ? 'paid' : 'active');
+
+  const { data, error } = await client
+    .from('kv_loans_given')
+    .insert({
+      user_id: userId,
+      borrower_name: input.borrower_name,
+      description: input.description?.trim() || null,
+      total_amount: Math.round(input.total_amount),
+      remaining_amount: remaining,
+      loan_date: input.loan_date,
+      due_date: input.due_date?.trim() || null,
+      status,
+    })
+    .select(
+      'id, user_id, borrower_name, description, total_amount, remaining_amount, loan_date, due_date, status, created_at'
+    )
+    .single();
+
+  if (error) throw error;
+  return {
+    ...data,
+    total_amount: Number(data.total_amount),
+    remaining_amount: Number(data.remaining_amount),
+  } as KvLoanGiven;
+}
+
+export async function updateKvLoanGiven(
+  id: string,
+  patch: Partial<
+    Pick<
+      KvLoanGiven,
+      'borrower_name' | 'description' | 'total_amount' | 'remaining_amount' | 'loan_date' | 'due_date' | 'status'
+    >
+  >
+): Promise<KvLoanGiven> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const { data, error } = await client
+    .from('kv_loans_given')
+    .update(patch)
+    .eq('id', id)
+    .eq('user_id', userId)
+    .select(
+      'id, user_id, borrower_name, description, total_amount, remaining_amount, loan_date, due_date, status, created_at'
+    )
+    .single();
+
+  if (error) throw error;
+  return {
+    ...data,
+    total_amount: Number(data.total_amount),
+    remaining_amount: Number(data.remaining_amount),
+  } as KvLoanGiven;
+}
+
+export async function deleteKvLoanGiven(id: string): Promise<void> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const { error } = await client
+    .from('kv_loans_given')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', userId);
+
+  if (error) throw error;
 }

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createKvDebt,
+  createKvLoanGiven,
   createKvSavingsGoal,
   createKvSubscription,
   createKvTransaction,
   deleteKvDebt,
+  deleteKvLoanGiven,
   deleteKvSavingsGoal,
   deleteKvSubscription,
   deleteKvTransaction,
   fetchAllKvData,
   updateKvDebt,
+  updateKvLoanGiven,
   updateKvSavingsGoal,
   updateKvSubscription,
   upsertKvSalaryConfig,
@@ -24,6 +27,7 @@ import { getPaymentsPerMonth } from '../lib/subscriptions';
 import {
   SUBSCRIPTION_CATEGORIES,
   type KvDebt,
+  type KvLoanGiven,
   type KvSalaryConfig,
   type KvSavingsGoal,
   type KvSubscription,
@@ -31,6 +35,7 @@ import {
   type KvUserBalances,
   type MonthlyCashflowMetrics,
   type NewKvDebtInput,
+  type NewKvLoanGivenInput,
   type NewKvSavingsGoalInput,
   type NewKvSubscriptionInput,
   type NewKvTransactionInput,
@@ -51,6 +56,7 @@ export function getSubscriptionPaymentDescription(subscriptionName: string): str
 export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   const [transactions, setTransactions] = useState<KvTransaction[]>([]);
   const [debts, setDebts] = useState<KvDebt[]>([]);
+  const [loansGiven, setLoansGiven] = useState<KvLoanGiven[]>([]);
   const [subscriptions, setSubscriptions] = useState<KvSubscription[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<KvSavingsGoal[]>([]);
   const [salaryConfig, setSalaryConfig] = useState<KvSalaryConfig | null>(null);
@@ -64,6 +70,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     if (!userId) {
       setTransactions([]);
       setDebts([]);
+      setLoansGiven([]);
       setSubscriptions([]);
       setSavingsGoals([]);
       setSalaryConfig(null);
@@ -78,6 +85,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       const data = await fetchAllKvData();
       setTransactions(data.transactions);
       setDebts(data.debts);
+      setLoansGiven(data.loansGiven);
       setSubscriptions(data.subscriptions);
       setSavingsGoals(data.savingsGoals);
       setSalaryConfig(data.salaryConfig);
@@ -288,6 +296,78 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       );
 
       return { updatedDebt, createdTx };
+    },
+    [userId]
+  );
+
+  // --- Préstamos otorgados / Me deben (public.kv_loans_given) ---
+
+  const addLoanGiven = useCallback(
+    async (input: NewKvLoanGivenInput, deductFromCurrentBalance: boolean) => {
+      if (!userId) return;
+      const created = await createKvLoanGiven(input);
+      setLoansGiven((prev) =>
+        [created, ...prev].sort((a, b) => b.loan_date.localeCompare(a.loan_date))
+      );
+
+      if (deductFromCurrentBalance && input.total_amount > 0) {
+        const createdTx = await createKvTransaction({
+          type: 'expense',
+          category: 'Préstamo otorgado',
+          amount: input.total_amount,
+          description: `Préstamo a ${input.borrower_name}`,
+          date: input.loan_date,
+          debt_id: null,
+        });
+        setTransactions((prev) =>
+          [createdTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+        );
+      }
+
+      return created;
+    },
+    [userId]
+  );
+
+  const recordLoanRepayment = useCallback(
+    async (loan: KvLoanGiven, amount: number, addToCurrentBalance = true) => {
+      if (!userId || loan.status === 'paid' || loan.remaining_amount <= 0) return;
+      const effectiveAmount = Math.min(Math.round(amount), loan.remaining_amount);
+      if (effectiveAmount <= 0) return;
+
+      const nextRemaining = Math.max(0, loan.remaining_amount - effectiveAmount);
+      const nextStatus = nextRemaining <= 0 ? 'paid' : 'active';
+
+      const updatedLoan = await updateKvLoanGiven(loan.id, {
+        remaining_amount: nextRemaining,
+        status: nextStatus,
+      });
+      setLoansGiven((prev) => prev.map((l) => (l.id === loan.id ? updatedLoan : l)));
+
+      if (addToCurrentBalance) {
+        const createdTx = await createKvTransaction({
+          type: 'income',
+          category: 'Préstamo cobrado',
+          amount: effectiveAmount,
+          description: `Abono de ${loan.borrower_name}`,
+          date: getTodayISO(),
+          debt_id: null,
+        });
+        setTransactions((prev) =>
+          [createdTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+        );
+      }
+
+      return updatedLoan;
+    },
+    [userId]
+  );
+
+  const removeLoanGiven = useCallback(
+    async (id: string) => {
+      if (!userId) return;
+      await deleteKvLoanGiven(id);
+      setLoansGiven((prev) => prev.filter((l) => l.id !== id));
     },
     [userId]
   );
@@ -515,6 +595,12 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       return acc + debt.remaining_amount;
     }, 0);
 
+    // Total que me deben (NO se suma al Saldo Actual ni al Proyectado)
+    const totalOwedToMe = loansGiven.reduce((acc, loan) => {
+      if (loan.status !== 'active' || loan.remaining_amount <= 0) return acc;
+      return acc + loan.remaining_amount;
+    }, 0);
+
     // 2. Obligación en Mensualidades Activas (kv_subscriptions)
     const monthSubscriptionTxs = monthTx.filter(isSubscriptionTx);
     const paidSubscriptionsThisMonth = monthSubscriptionTxs.reduce(
@@ -575,16 +661,18 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       paidDebtThisMonth,
       pendingDebtThisMonth,
       totalDebtRemaining,
+      totalOwedToMe,
       activeSubscriptionsCommitment,
       paidSubscriptionsThisMonth,
       pendingSubscriptionsThisMonth,
       categoryBreakdown,
     };
-  }, [transactions, debts, subscriptions, userBalances, salaryConfig, selectedMonth]);
+  }, [transactions, debts, loansGiven, subscriptions, userBalances, salaryConfig, selectedMonth]);
 
   return {
     transactions,
     debts,
+    loansGiven,
     subscriptions,
     savingsGoals,
     salaryConfig,
@@ -600,6 +688,9 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     addDebt,
     removeDebt,
     payDebtInstallment,
+    addLoanGiven,
+    recordLoanRepayment,
+    removeLoanGiven,
     addSubscription,
     editSubscription,
     toggleSubscriptionActive,

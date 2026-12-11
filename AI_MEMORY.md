@@ -20,7 +20,7 @@ Documento vivo de arquitectura, esquema real en Supabase (`kv_*`), reglas de neg
 
 ## 2. Tablas Reales en Supabase (`public.kv_*`)
 
-El proyecto consume exclusivamente las seis tablas ya creadas en `public` con políticas RLS y permisos `GRANT` activos. Cada `INSERT`/`UPSERT` obtiene `user_id` desde `supabase.auth.getUser()`.
+El proyecto consume exclusivamente las siete tablas ya creadas en `public` con políticas RLS y permisos `GRANT` activos. Cada `INSERT`/`UPSERT` obtiene `user_id` desde `supabase.auth.getUser()`.
 
 1. **`public.kv_user_balances`** *(Saldo base real y Fondo de Ahorros General)*
    - Columnas: `id`, `user_id` (unique), `initial_balance` (`BIGINT`), `savings_balance` (`BIGINT`), `updated_at`.
@@ -35,6 +35,8 @@ El proyecto consume exclusivamente las seis tablas ya creadas en `public` con po
    - Columnas: `id`, `user_id` (unique), `monthly_amount` (`BIGINT`), `payment_frequency` (`'biweekly' | 'monthly'`), `pay_days` (`number[]`), `exclude_saturdays` (`boolean`), `exclude_sundays` (`boolean`), `non_working_dates` (`string[]`), `shift_rule` (`'previous' | 'next'`), `auto_register` (`boolean`), `updated_at`.
 6. **`public.kv_savings_goals`** *(Metas Personales de cualquier tipo)*
    - Columnas: `id`, `user_id`, `title`, `target_amount`, `current_amount`, `reference_url`, `created_at`.
+7. **`public.kv_loans_given`** *(Me deben — Préstamos otorgados a amigos o familiares)*
+   - Columnas: `id`, `user_id`, `borrower_name`, `description` (nullable), `total_amount` (`BIGINT`), `remaining_amount` (`BIGINT`), `loan_date` (`YYYY-MM-DD`), `due_date` (`YYYY-MM-DD` nullable), `status` (`'active' | 'paid'`), `created_at`.
 
 ---
 
@@ -133,3 +135,7 @@ KredoVault/
 - **[v1.10 — Identidad Pública Neutra «EccyPlan» y Metadatos Anti-Falsos Positivos]**
   - Renombrada la identidad pública visible a **EccyPlan — Organizador Personal** en `index.html`, `public/manifest.webmanifest`, `src/App.tsx`, `src/components/AuthView.tsx` y `README.md`.
   - Añadidas etiquetas Open Graph (`og:type`, `og:title`, `og:description`) y Twitter Card con descripciones neutras (*«Organizador personal de calendario, recordatorios y seguimiento diario.»*) para evitar falsos positivos de filtros antiphishing al compartir el enlace, manteniendo intactas las tablas `kv_*`, rutas y lógica interna.
+- **[v1.11 — Módulo «Me deben» (`public.kv_loans_given`) en Sub-pestaña de Deudas]**
+  - Agregados tipo `KvLoanGiven`, CRUD directo contra `public.kv_loans_given` y acciones `addLoanGiven`, `recordLoanRepayment` y `removeLoanGiven` en `useKredoData.ts`, con opciones para descontar del Saldo Actual al prestar (`Préstamo otorgado`) o sumar al Saldo Actual al recibir abonos (`Préstamo cobrado`).
+  - Integrada sub-navegación interna **«Lo que debo»** / **«Me deben»** dentro de `DebtsView.tsx` sincronizada con `/deudas?tab=me-deben` (sin añadir una 7ª pestaña a la barra móvil), con tarjetas resumen, alerta de vencimiento y formulario inline de abonos parciales o totales.
+  - Expuesto `totalOwedToMe` en el Dashboard mediante píldora discreta **`Me deben: $ ... COP`** (sin sumarlo nunca al Saldo Actual ni al Proyectado) que redirige directamente a `/deudas?tab=me-deben`.
