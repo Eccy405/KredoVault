@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   ArrowLeftRight,
+  Banknote,
   CalendarSync,
   Cpu,
   CreditCard,
@@ -14,12 +15,13 @@ import { AuthView } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
 import { DebtsView } from './components/DebtsView';
 import { HardwareVaultView } from './components/HardwareVaultView';
+import { SalaryView } from './components/SalaryView';
 import { SubscriptionsView } from './components/SubscriptionsView';
 import { TransactionsView } from './components/TransactionsView';
 import { useKredoData } from './hooks/useKredoData';
 import { getCurrentMonthKey } from './lib/format';
 import { supabase } from './lib/supabase';
-import type { ActiveTab } from './types/database';
+import type { ActiveTab, TransactionFilterOptions } from './types/database';
 
 const NAV_ITEMS: Array<{
   id: ActiveTab;
@@ -30,6 +32,7 @@ const NAV_ITEMS: Array<{
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Inicio', icon: LayoutDashboard },
   { id: 'debts', label: 'Deudas y Cuotas', shortLabel: 'Deudas', icon: CreditCard },
   { id: 'subscriptions', label: 'Mensualidades', shortLabel: 'Fijos', icon: CalendarSync },
+  { id: 'salary', label: 'Salario', shortLabel: 'Salario', icon: Banknote },
   { id: 'transactions', label: 'Movimientos', shortLabel: 'Gastos', icon: ArrowLeftRight },
   { id: 'hardware', label: 'Alcancía Hardware', shortLabel: 'PC', icon: Cpu },
 ];
@@ -39,6 +42,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
+  const [txFilter, setTxFilter] = useState<TransactionFilterOptions | null>(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -63,6 +67,16 @@ export default function App() {
     };
   }, []);
 
+  const handleNavigate = useCallback(
+    (tab: ActiveTab, filter?: TransactionFilterOptions) => {
+      if (tab === 'transactions') {
+        setTxFilter(filter ? { ...filter } : { type: 'all', category: 'all' });
+      }
+      setActiveTab(tab);
+    },
+    []
+  );
+
   const userId = session?.user.id ?? null;
   const userEmail = session?.user.email ?? '';
 
@@ -71,6 +85,7 @@ export default function App() {
     debts,
     subscriptions,
     savingsGoals,
+    salaryConfig,
     metrics,
     loading,
     error,
@@ -85,6 +100,8 @@ export default function App() {
     toggleSubscriptionActive,
     removeSubscription,
     paySubscription,
+    saveSalaryConfig,
+    registerSalaryPayment,
     addSavingsGoal,
     removeSavingsGoal,
     contributeToGoal,
@@ -141,8 +158,8 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                  onClick={() => handleNavigate(item.id)}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-purple-600/25 text-white border border-purple-500/40 shadow-[0_0_16px_-6px_rgba(168,85,247,0.7)]'
                       : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.03] border border-transparent'
@@ -171,7 +188,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => void handleSignOut()}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-zinc-300 bg-[#0b0a12] hover:bg-rose-500/15 hover:text-rose-300 border border-zinc-800 hover:border-rose-500/30 transition-colors"
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-zinc-300 bg-[#0b0a12] hover:bg-rose-500/15 hover:text-rose-300 border border-zinc-800 hover:border-rose-500/30 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             Cerrar sesión
@@ -213,7 +230,7 @@ export default function App() {
                 type="button"
                 onClick={() => void refresh()}
                 title="Sincronizar con Supabase"
-                className="p-2 rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors"
+                className="p-2 rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors cursor-pointer"
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-purple-400' : ''}`} />
               </button>
@@ -222,7 +239,7 @@ export default function App() {
                 type="button"
                 onClick={() => void handleSignOut()}
                 title="Cerrar sesión"
-                className="lg:hidden p-2 rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-rose-300 transition-colors"
+                className="lg:hidden p-2 rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-rose-300 transition-colors cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -246,7 +263,8 @@ export default function App() {
                 subscriptions={subscriptions}
                 transactions={transactions}
                 savingsGoals={savingsGoals}
-                onNavigate={setActiveTab}
+                salaryConfig={salaryConfig}
+                onNavigate={handleNavigate}
                 onQuickPayDebt={async (debt) => {
                   await payDebtInstallment(debt);
                 }}
@@ -280,10 +298,21 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'salary' && (
+              <SalaryView
+                salaryConfig={salaryConfig}
+                transactions={transactions}
+                onSaveConfig={saveSalaryConfig}
+                onRegisterPayment={registerSalaryPayment}
+              />
+            )}
+
             {activeTab === 'transactions' && (
               <TransactionsView
                 transactions={transactions}
                 selectedMonth={selectedMonth}
+                initialFilter={txFilter}
+                onClearInitialFilter={() => setTxFilter(null)}
                 onMonthChange={setSelectedMonth}
                 onAddTransaction={addTransaction}
                 onDeleteTransaction={removeTransaction}
@@ -302,9 +331,9 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (5 items) */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#12101c]/95 backdrop-blur-md border-t border-purple-500/20 px-1.5 py-1.5">
-        <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
+      {/* Mobile Bottom Navigation (6 compact responsive items) */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#12101c]/95 backdrop-blur-md border-t border-purple-500/20 px-1 py-1.5">
+        <div className="grid grid-cols-6 gap-0.5 max-w-lg mx-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -312,15 +341,15 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
+                onClick={() => handleNavigate(item.id)}
+                className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl text-[10px] font-medium transition-colors min-w-0 cursor-pointer ${
                   isActive
                     ? 'text-purple-300 bg-purple-600/20'
                     : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
-                <Icon className={`w-5 h-5 mb-0.5 ${isActive ? 'text-purple-400' : ''}`} />
-                {item.shortLabel}
+                <Icon className={`w-4 h-4 mb-0.5 shrink-0 ${isActive ? 'text-purple-400' : ''}`} />
+                <span className="truncate w-full text-center">{item.shortLabel}</span>
               </button>
             );
           })}

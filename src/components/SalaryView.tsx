@@ -1,0 +1,689 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  Banknote,
+  Calendar as CalendarIcon,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Save,
+} from 'lucide-react';
+import {
+  formatCOP,
+  formatMonthLabel,
+  formatShortDate,
+  getCurrentMonthKey,
+  getTodayISO,
+  parseCOPInput,
+} from '../lib/format';
+import {
+  calculateMonthlySalaryPayments,
+  DEFAULT_SALARY_CONFIG,
+  getLastDayOfMonth,
+  shiftMonthKey,
+  toISODate,
+  type ScheduledSalaryPayment,
+} from '../lib/salary';
+import type {
+  KvSalaryConfig,
+  KvTransaction,
+  PaymentFrequency,
+  ShiftRule,
+  UpsertKvSalaryConfigInput,
+} from '../types/database';
+
+interface SalaryViewProps {
+  salaryConfig: KvSalaryConfig | null;
+  transactions: KvTransaction[];
+  onSaveConfig: (input: UpsertKvSalaryConfigInput) => Promise<unknown>;
+  onRegisterPayment: (payment: ScheduledSalaryPayment) => Promise<unknown>;
+}
+
+const WEEKDAY_HEADERS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+
+export function SalaryView({
+  salaryConfig,
+  transactions,
+  onSaveConfig,
+  onRegisterPayment,
+}: SalaryViewProps) {
+  const [monthlyAmountInput, setMonthlyAmountInput] = useState('');
+  const [frequency, setFrequency] = useState<PaymentFrequency>('biweekly');
+  const [payDay1, setPayDay1] = useState('15');
+  const [payDay2, setPayDay2] = useState('31');
+  const [excludeSaturdays, setExcludeSaturdays] = useState(true);
+  const [excludeSundays, setExcludeSundays] = useState(true);
+  const [nonWorkingDates, setNonWorkingDates] = useState<string[]>([]);
+  const [shiftRule, setShiftRule] = useState<ShiftRule>('previous');
+  const [autoRegister, setAutoRegister] = useState(true);
+
+  const [calendarMonth, setCalendarMonth] = useState(getCurrentMonthKey());
+  const [saving, setSaving] = useState(false);
+  const [registeringKey, setRegisteringKey] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Sync local form state when salaryConfig loads from Supabase
+  useEffect(() => {
+    const src = salaryConfig ?? DEFAULT_SALARY_CONFIG;
+    setMonthlyAmountInput(src.monthly_amount > 0 ? String(Math.round(src.monthly_amount)) : '');
+    setFrequency(src.payment_frequency);
+    if (src.payment_frequency === 'biweekly') {
+      setPayDay1(String(src.pay_days[0] ?? 15));
+      setPayDay2(String(src.pay_days[1] ?? 31));
+    } else {
+      setPayDay1(String(src.pay_days[0] ?? 30));
+      setPayDay2('31');
+    }
+    setExcludeSaturdays(src.exclude_saturdays);
+    setExcludeSundays(src.exclude_sundays);
+    setNonWorkingDates(src.non_working_dates ?? []);
+    setShiftRule(src.shift_rule);
+    setAutoRegister(src.auto_register);
+  }, [salaryConfig]);
+
+  const parsedMonthlyAmount = parseCOPInput(monthlyAmountInput);
+  const firstHalfAmount = Math.round(parsedMonthlyAmount / 2);
+  const secondHalfAmount = Math.max(0, parsedMonthlyAmount - firstHalfAmount);
+
+  const buildCurrentPayload = (overrideNonWorking?: string[]): UpsertKvSalaryConfigInput => {
+    const d1 = Math.min(31, Math.max(1, Number(payDay1) || 15));
+    const d2 = Math.min(31, Math.max(1, Number(payDay2) || 31));
+    const payDays =
+      frequency === 'biweekly' ? [d1, d2].sort((a, b) => a - b) : [d1];
+
+    return {
+      monthly_amount: parsedMonthlyAmount,
+      payment_frequency: frequency,
+      pay_days: payDays,
+      exclude_saturdays: excludeSaturdays,
+      exclude_sundays: excludeSundays,
+      non_working_dates: (overrideNonWorking ?? nonWorkingDates).sort(),
+      shift_rule: shiftRule,
+      auto_register: autoRegister,
+    };
+  };
+
+  const draftConfig = useMemo(
+    () => buildCurrentPayload(),
+    [
+      parsedMonthlyAmount,
+      frequency,
+      payDay1,
+      payDay2,
+      excludeSaturdays,
+      excludeSundays,
+      nonWorkingDates,
+      shiftRule,
+      autoRegister,
+    ]
+  );
+
+  const currentMonthKey = getCurrentMonthKey();
+  const currentMonthPayments = useMemo(
+    () => calculateMonthlySalaryPayments(currentMonthKey, draftConfig),
+    [currentMonthKey, draftConfig]
+  );
+
+  const calendarMonthPayments = useMemo(
+    () => calculateMonthlySalaryPayments(calendarMonth, draftConfig),
+    [calendarMonth, draftConfig]
+  );
+
+  const registeredSalaryDescriptions = useMemo(
+    () =>
+      new Set(
+        transactions
+          .filter((tx) => tx.type === 'income' && tx.category === 'Salario')
+          .map((tx) => (tx.description ?? '').trim().toLowerCase())
+      ),
+    [transactions]
+  );
+
+  const handleSave = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (parsedMonthlyAmount <= 0) {
+      setErrorMsg('Ingresa un salario mensual mayor a $ 0 COP.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSaveConfig(buildCurrentPayload());
+      setFeedback(
+        'Configuración de salario guardada en Supabase. Se mantendrá activa automáticamente cada mes.'
+      );
+      setTimeout(() => setFeedback(null), 4000);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo guardar la configuración de salario.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleNonWorkingDate = async (isoDate: string) => {
+    setErrorMsg(null);
+    const exists = nonWorkingDates.includes(isoDate);
+    const nextDates = exists
+      ? nonWorkingDates.filter((d) => d !== isoDate)
+      : [...nonWorkingDates, isoDate].sort();
+
+    setNonWorkingDates(nextDates);
+
+    // Si ya hay un salario configurado, persistimos inmediatamente el festivo en Supabase
+    if (parsedMonthlyAmount > 0) {
+      try {
+        await onSaveConfig(buildCurrentPayload(nextDates));
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'No se pudo actualizar el calendario en Supabase.'
+        );
+      }
+    }
+  };
+
+  const handleManualRegister = async (payment: ScheduledSalaryPayment) => {
+    setErrorMsg(null);
+    setRegisteringKey(payment.key);
+    try {
+      await onRegisterPayment(payment);
+      setFeedback(
+        `${payment.description} (${formatCOP(payment.amount)}) registrado en Movimientos.`
+      );
+      setTimeout(() => setFeedback(null), 4000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago.');
+    } finally {
+      setRegisteringKey(null);
+    }
+  };
+
+  // Build calendar grid (Monday-first)
+  const calendarCells = useMemo(() => {
+    const [yearStr, monthStr] = calendarMonth.split('-');
+    const year = Number(yearStr);
+    const month = Number(monthStr);
+    const totalDays = getLastDayOfMonth(year, month);
+    const firstDayOfWeek = new Date(year, month - 1, 1).getDay(); // 0=Sun..6=Sat
+    const leadingBlanks = (firstDayOfWeek + 6) % 7; // Convert to Mon=0..Sun=6
+
+    const cells: Array<{
+      iso: string | null;
+      dayNumber: number | null;
+      dayOfWeek: number | null;
+    }> = [];
+
+    for (let i = 0; i < leadingBlanks; i++) {
+      cells.push({ iso: null, dayNumber: null, dayOfWeek: null });
+    }
+    for (let day = 1; day <= totalDays; day++) {
+      const dateObj = new Date(year, month - 1, day);
+      cells.push({
+        iso: toISODate(dateObj),
+        dayNumber: day,
+        dayOfWeek: dateObj.getDay(),
+      });
+    }
+    return cells;
+  }, [calendarMonth]);
+
+  const paymentByActualDate = useMemo(() => {
+    const map = new Map<string, ScheduledSalaryPayment>();
+    for (const p of calendarMonthPayments) {
+      map.set(p.actualDate, p);
+    }
+    return map;
+  }, [calendarMonthPayments]);
+
+  const shiftedNotices = calendarMonthPayments
+    .filter((p) => p.shifted && p.shiftNotice)
+    .map((p) => p.shiftNotice as string);
+
+  const todayISO = getTodayISO();
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-purple-400">
+            Ingresos Recurrentes &amp; Días Hábiles
+          </p>
+          <h2 className="text-2xl font-bold text-white tracking-tight">
+            Salario y Calendario de Pagos
+          </h2>
+        </div>
+        {salaryConfig && salaryConfig.monthly_amount > 0 && (
+          <span className="self-start sm:self-auto text-xs font-medium px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+            Arrastre mensual automático activo
+          </span>
+        )}
+      </div>
+
+      {feedback && (
+        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-4 py-3 text-sm text-emerald-300 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          {feedback}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-4 py-3 text-sm text-rose-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Top Grid: Config Form + Current Month Payments */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Panel de Configuración del Salario */}
+        <form onSubmit={handleSave} className="lg:col-span-7 vault-card rounded-2xl p-5 space-y-5">
+          <div className="flex items-center gap-2">
+            <Banknote className="w-5 h-5 text-purple-400" />
+            <h3 className="text-base font-semibold text-white">Configuración del Salario</h3>
+          </div>
+
+          {/* Monto mensual */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-300">Salario Mensual (COP) *</label>
+            <input
+              type="text"
+              inputMode="numeric"
+              required
+              value={monthlyAmountInput}
+              onChange={(e) => setMonthlyAmountInput(e.target.value)}
+              placeholder="Ej. 1423500"
+              className="vault-input w-full rounded-xl px-3.5 py-2.5 text-base font-semibold"
+            />
+            {parsedMonthlyAmount > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                <span className="text-purple-300 font-semibold">
+                  Total: {formatCOP(parsedMonthlyAmount)} / mes
+                </span>
+                {frequency === 'biweekly' && (
+                  <span className="px-2.5 py-0.5 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-200">
+                    Quincena 1: {formatCOP(firstHalfAmount, false)} · Quincena 2:{' '}
+                    {formatCOP(secondHalfAmount, false)} (50% / 50%)
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Frecuencia y días */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1.5 sm:col-span-1">
+              <label className="text-xs font-medium text-zinc-300">Frecuencia</label>
+              <select
+                value={frequency}
+                onChange={(e) => {
+                  const next = e.target.value as PaymentFrequency;
+                  setFrequency(next);
+                  if (next === 'biweekly') {
+                    setPayDay1('15');
+                    setPayDay2('31');
+                  } else {
+                    setPayDay1('30');
+                  }
+                }}
+                className="vault-input w-full rounded-xl px-3 py-2.5 text-sm"
+              >
+                <option value="biweekly">Quincenal (15 y fin de mes)</option>
+                <option value="monthly">Mensual</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300">
+                {frequency === 'biweekly' ? 'Día Quincena 1' : 'Día de pago'}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={31}
+                required
+                value={payDay1}
+                onChange={(e) => setPayDay1(e.target.value)}
+                className="vault-input w-full rounded-xl px-3 py-2.5 text-sm"
+              />
+            </div>
+
+            {frequency === 'biweekly' && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-300">
+                  Día Quincena 2 (31 = fin mes)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  required
+                  value={payDay2}
+                  onChange={(e) => setPayDay2(e.target.value)}
+                  className="vault-input w-full rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Reglas de días hábiles */}
+          <div className="rounded-xl bg-[#0b0a12] border border-purple-500/15 p-4 space-y-3">
+            <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              Reglas de días hábiles y automatización
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex items-center gap-2.5 text-sm text-zinc-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={excludeSaturdays}
+                  onChange={(e) => setExcludeSaturdays(e.target.checked)}
+                  className="w-4 h-4 accent-purple-600"
+                />
+                No pagan sábados
+              </label>
+
+              <label className="flex items-center gap-2.5 text-sm text-zinc-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={excludeSundays}
+                  onChange={(e) => setExcludeSundays(e.target.checked)}
+                  className="w-4 h-4 accent-purple-600"
+                />
+                No pagan domingos
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="space-y-1">
+                <label className="text-xs text-zinc-400">Si cae en día no hábil, mover al:</label>
+                <select
+                  value={shiftRule}
+                  onChange={(e) => setShiftRule(e.target.value as ShiftRule)}
+                  className="vault-input w-full rounded-xl px-3 py-2 text-sm"
+                >
+                  <option value="previous">Día hábil anterior</option>
+                  <option value="next">Día hábil siguiente</option>
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-sm text-zinc-200 cursor-pointer select-none sm:pt-5">
+                <input
+                  type="checkbox"
+                  checked={autoRegister}
+                  onChange={(e) => setAutoRegister(e.target.checked)}
+                  className="w-4 h-4 accent-purple-600"
+                />
+                Registro automático mensual
+              </label>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <p className="text-[11px] text-zinc-500">
+              Modificar tu salario no altera los ingresos históricos ya registrados.
+            </p>
+            <button
+              type="submit"
+              disabled={saving}
+              className="neon-button px-5 py-2.5 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-2 disabled:opacity-50"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Guardando...' : 'Guardar Configuración'}
+            </button>
+          </div>
+        </form>
+
+        {/* Pagos programados del mes actual */}
+        <section className="lg:col-span-5 vault-card rounded-2xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-purple-400" />
+                <h3 className="text-base font-semibold text-white">
+                  Pagos de {formatMonthLabel(currentMonthKey)}
+                </h3>
+              </div>
+              <span className="text-xs text-zinc-400">
+                {frequency === 'biweekly' ? 'Quincenal' : 'Mensual'}
+              </span>
+            </div>
+
+            {currentMonthPayments.length === 0 ? (
+              <div className="py-10 text-center text-sm text-zinc-500">
+                Ingresa tu salario mensual y guarda la configuración para calcular tus fechas exactas
+                de pago.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {currentMonthPayments.map((payment) => {
+                  const isRegistered = registeredSalaryDescriptions.has(
+                    payment.description.trim().toLowerCase()
+                  );
+                  const isDue = payment.actualDate <= todayISO;
+
+                  return (
+                    <div
+                      key={payment.key}
+                      className="rounded-xl bg-[#0b0a12] border border-purple-500/20 p-4 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-white">{payment.label}</p>
+                          <p className="text-xs text-zinc-400 mt-0.5">
+                            Fecha hábil:{' '}
+                            <strong className="text-purple-300">
+                              {formatShortDate(payment.actualDate)}
+                            </strong>
+                          </p>
+                        </div>
+                        {isRegistered ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Registrado
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border shrink-0 ${
+                              isDue
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                            }`}
+                          >
+                            {isDue ? 'Disponible' : 'Pendiente'}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-lg font-extrabold text-emerald-400">
+                        {formatCOP(payment.amount)}
+                      </p>
+
+                      {payment.shiftNotice && (
+                        <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                          {payment.shiftNotice}
+                        </p>
+                      )}
+
+                      {!isRegistered && (
+                        <button
+                          type="button"
+                          disabled={registeringKey === payment.key}
+                          onClick={() => void handleManualRegister(payment)}
+                          className="w-full py-2 rounded-xl text-xs font-semibold border border-purple-500/40 bg-purple-600/20 hover:bg-purple-600/35 text-purple-100 transition-colors disabled:opacity-45"
+                        >
+                          {registeringKey === payment.key
+                            ? 'Registrando...'
+                            : 'Registrar pago ahora'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <p className="text-[11px] text-zinc-500">
+            Al registrarse, el ingreso se guarda en <code className="text-zinc-300">kv_transactions</code>{' '}
+            con categoría <strong className="text-zinc-300">Salario</strong> sin duplicados.
+          </p>
+        </section>
+      </div>
+
+      {/* Interactive Holiday / Non-Working Days Calendar */}
+      <section className="vault-card rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <CalendarIcon className="w-4 h-4 text-purple-400" />
+              <h3 className="text-base font-semibold text-white">
+                Calendario de Festivos y Días No Hábiles
+              </h3>
+            </div>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Haz clic en cualquier día para marcarlo o desmarcarlo como festivo / día que no pagan.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setCalendarMonth((m) => shiftMonthKey(m, -1))}
+              className="p-2 rounded-xl bg-[#0b0a12] border border-purple-500/25 hover:border-purple-400 text-zinc-300 transition-colors"
+              aria-label="Mes anterior"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="text-sm font-semibold text-white min-w-[140px] text-center">
+              {formatMonthLabel(calendarMonth)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCalendarMonth((m) => shiftMonthKey(m, 1))}
+              className="p-2 rounded-xl bg-[#0b0a12] border border-purple-500/25 hover:border-purple-400 text-zinc-300 transition-colors"
+              aria-label="Mes siguiente"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCalendarMonth(getCurrentMonthKey())}
+              className="px-3 py-1.5 rounded-xl text-xs font-medium bg-[#0b0a12] border border-zinc-800 hover:border-purple-500/40 text-zinc-300"
+            >
+              Hoy
+            </button>
+          </div>
+        </div>
+
+        {/* Shifted paydays notice */}
+        {shiftedNotices.length > 0 && (
+          <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 space-y-1">
+            {shiftedNotices.map((notice) => (
+              <p key={notice} className="text-xs text-amber-200 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                {notice}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {/* Weekday Headers */}
+        <div className="grid grid-cols-7 gap-1.5 text-center">
+          {WEEKDAY_HEADERS.map((day) => (
+            <div key={day} className="text-[11px] font-semibold uppercase text-zinc-500 py-1">
+              {day}
+            </div>
+          ))}
+
+          {calendarCells.map((cell, idx) => {
+            if (!cell.iso || cell.dayNumber === null) {
+              return <div key={`blank-${idx}`} className="h-14 sm:h-16 rounded-xl bg-transparent" />;
+            }
+
+            const isManualHoliday = nonWorkingDates.includes(cell.iso);
+            const isWeekendBlocked =
+              (excludeSaturdays && cell.dayOfWeek === 6) ||
+              (excludeSundays && cell.dayOfWeek === 0);
+            const payment = paymentByActualDate.get(cell.iso);
+            const isToday = cell.iso === todayISO;
+
+            let cellStyle =
+              'bg-[#0b0a12] border-zinc-800/80 text-zinc-200 hover:border-purple-500/60';
+
+            if (payment) {
+              cellStyle =
+                'bg-emerald-500/15 border-emerald-400/70 text-emerald-200 shadow-[0_0_16px_-6px_rgba(16,185,129,0.7)] hover:border-emerald-300';
+            } else if (isManualHoliday) {
+              cellStyle =
+                'bg-rose-500/15 border-rose-500/60 text-rose-200 hover:border-rose-400';
+            } else if (isWeekendBlocked) {
+              cellStyle =
+                'bg-zinc-900/70 border-zinc-800/60 text-zinc-500 hover:border-purple-500/40';
+            }
+
+            return (
+              <button
+                key={cell.iso}
+                type="button"
+                onClick={() => void handleToggleNonWorkingDate(cell.iso!)}
+                title={
+                  payment
+                    ? `${payment.label}: ${formatCOP(payment.amount)}`
+                    : isManualHoliday
+                      ? 'Festivo marcado (clic para quitar)'
+                      : 'Clic para marcar como festivo / día no hábil'
+                }
+                className={`h-14 sm:h-16 rounded-xl border p-1.5 flex flex-col items-start justify-between transition-colors cursor-pointer text-left ${cellStyle} ${
+                  isToday ? 'ring-1 ring-purple-400' : ''
+                }`}
+              >
+                <div className="w-full flex items-center justify-between">
+                  <span className="text-xs sm:text-sm font-bold leading-none">
+                    {cell.dayNumber}
+                  </span>
+                  {isToday && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-purple-400" title="Hoy" />
+                  )}
+                </div>
+
+                <div className="w-full truncate text-[9px] sm:text-[10px] font-semibold leading-tight">
+                  {payment ? (
+                    <span className="text-emerald-300">Pago</span>
+                  ) : isManualHoliday ? (
+                    <span className="text-rose-300">Festivo</span>
+                  ) : isWeekendBlocked ? (
+                    <span className="text-zinc-500">No hábil</span>
+                  ) : null}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Legend */}
+        <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-zinc-800/80 text-xs text-zinc-400">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded bg-emerald-500/30 border border-emerald-400" />
+            Día de pago calculado
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded bg-rose-500/30 border border-rose-500" />
+            Festivo marcado manualmente
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded bg-zinc-900 border border-zinc-700" />
+            Fin de semana bloqueado
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-purple-400" />
+            Hoy
+          </span>
+        </div>
+      </section>
+    </div>
+  );
+}

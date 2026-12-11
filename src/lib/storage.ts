@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import type {
   KvDebt,
+  KvSalaryConfig,
   KvSavingsGoal,
   KvSubscription,
   KvTransaction,
@@ -8,6 +9,7 @@ import type {
   NewKvSavingsGoalInput,
   NewKvSubscriptionInput,
   NewKvTransactionInput,
+  UpsertKvSalaryConfigInput,
 } from '../types/database';
 
 function requireSupabase() {
@@ -34,11 +36,12 @@ export async function fetchAllKvData(): Promise<{
   debts: KvDebt[];
   subscriptions: KvSubscription[];
   savingsGoals: KvSavingsGoal[];
+  salaryConfig: KvSalaryConfig | null;
 }> {
   const client = requireSupabase();
   const userId = await getAuthenticatedUserId();
 
-  const [txRes, debtRes, subRes, goalRes] = await Promise.all([
+  const [txRes, debtRes, subRes, goalRes, salaryRes] = await Promise.all([
     client
       .from('kv_transactions')
       .select('id, user_id, type, category, description, amount, date, debt_id, created_at')
@@ -64,12 +67,37 @@ export async function fetchAllKvData(): Promise<{
       .select('id, user_id, title, target_amount, current_amount, reference_url, created_at')
       .eq('user_id', userId)
       .order('created_at', { ascending: false }),
+    client
+      .from('kv_salary_config')
+      .select(
+        'id, user_id, monthly_amount, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, updated_at'
+      )
+      .eq('user_id', userId)
+      .maybeSingle(),
   ]);
 
   if (txRes.error) throw txRes.error;
   if (debtRes.error) throw debtRes.error;
   if (subRes.error) throw subRes.error;
   if (goalRes.error) throw goalRes.error;
+  if (salaryRes.error) throw salaryRes.error;
+
+  const rawSalary = salaryRes.data;
+  const salaryConfig: KvSalaryConfig | null = rawSalary
+    ? {
+        ...rawSalary,
+        monthly_amount: Number(rawSalary.monthly_amount),
+        pay_days: Array.isArray(rawSalary.pay_days)
+          ? rawSalary.pay_days.map((d: unknown) => Number(d))
+          : [15, 31],
+        exclude_saturdays: Boolean(rawSalary.exclude_saturdays),
+        exclude_sundays: Boolean(rawSalary.exclude_sundays),
+        non_working_dates: Array.isArray(rawSalary.non_working_dates)
+          ? rawSalary.non_working_dates.map(String)
+          : [],
+        auto_register: Boolean(rawSalary.auto_register),
+      }
+    : null;
 
   return {
     transactions: (txRes.data ?? []).map((row) => ({
@@ -96,6 +124,7 @@ export async function fetchAllKvData(): Promise<{
       target_amount: Number(row.target_amount),
       current_amount: Number(row.current_amount),
     })) as KvSavingsGoal[],
+    salaryConfig,
   };
 }
 
@@ -366,4 +395,48 @@ export async function deleteKvSavingsGoal(id: string): Promise<void> {
     .eq('user_id', userId);
 
   if (error) throw error;
+}
+
+export async function upsertKvSalaryConfig(
+  input: UpsertKvSalaryConfigInput
+): Promise<KvSalaryConfig> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const { data, error } = await client
+    .from('kv_salary_config')
+    .upsert(
+      {
+        user_id: userId,
+        monthly_amount: Math.round(input.monthly_amount),
+        payment_frequency: input.payment_frequency,
+        pay_days: input.pay_days,
+        exclude_saturdays: input.exclude_saturdays,
+        exclude_sundays: input.exclude_sundays,
+        non_working_dates: input.non_working_dates,
+        shift_rule: input.shift_rule,
+        auto_register: input.auto_register,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    )
+    .select(
+      'id, user_id, monthly_amount, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, updated_at'
+    )
+    .single();
+
+  if (error) throw error;
+  return {
+    ...data,
+    monthly_amount: Number(data.monthly_amount),
+    pay_days: Array.isArray(data.pay_days)
+      ? data.pay_days.map((d: unknown) => Number(d))
+      : [15, 31],
+    exclude_saturdays: Boolean(data.exclude_saturdays),
+    exclude_sundays: Boolean(data.exclude_sundays),
+    non_working_dates: Array.isArray(data.non_working_dates)
+      ? data.non_working_dates.map(String)
+      : [],
+    auto_register: Boolean(data.auto_register),
+  } as KvSalaryConfig;
 }

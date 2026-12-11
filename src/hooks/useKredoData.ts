@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createKvDebt,
   createKvSavingsGoal,
@@ -12,11 +12,17 @@ import {
   updateKvDebt,
   updateKvSavingsGoal,
   updateKvSubscription,
+  upsertKvSalaryConfig,
 } from '../lib/storage';
-import { getTodayISO } from '../lib/format';
+import { getCurrentMonthKey, getTodayISO } from '../lib/format';
+import {
+  calculateMonthlySalaryPayments,
+  type ScheduledSalaryPayment,
+} from '../lib/salary';
 import {
   SUBSCRIPTION_CATEGORIES,
   type KvDebt,
+  type KvSalaryConfig,
   type KvSavingsGoal,
   type KvSubscription,
   type KvTransaction,
@@ -25,6 +31,7 @@ import {
   type NewKvSavingsGoalInput,
   type NewKvSubscriptionInput,
   type NewKvTransactionInput,
+  type UpsertKvSalaryConfigInput,
 } from '../types/database';
 
 interface UseKredoDataParams {
@@ -43,8 +50,12 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   const [debts, setDebts] = useState<KvDebt[]>([]);
   const [subscriptions, setSubscriptions] = useState<KvSubscription[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<KvSavingsGoal[]>([]);
+  const [salaryConfig, setSalaryConfig] = useState<KvSalaryConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Evita inserciones duplicadas en React StrictMode durante auto-registro
+  const autoRegisteredRef = useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
     if (!userId) {
@@ -52,6 +63,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       setDebts([]);
       setSubscriptions([]);
       setSavingsGoals([]);
+      setSalaryConfig(null);
       setLoading(false);
       return;
     }
@@ -64,6 +76,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       setDebts(data.debts);
       setSubscriptions(data.subscriptions);
       setSavingsGoals(data.savingsGoals);
+      setSalaryConfig(data.salaryConfig);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Error cargando los datos desde Supabase';
@@ -76,6 +89,71 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  /**
+   * Auto-registro mensual de salario sin duplicados:
+   * Si auto_register está activo y una fecha hábil de pago del mes actual ya llegó (<= hoy),
+   * verifica por descripción determinista en kv_transactions e inserta el ingreso si falta.
+   */
+  useEffect(() => {
+    if (loading || !userId || !salaryConfig) return;
+    if (!salaryConfig.auto_register || salaryConfig.monthly_amount <= 0) return;
+
+    const todayISO = getTodayISO();
+    const currentMonthKey = getCurrentMonthKey();
+    const scheduledPayments = calculateMonthlySalaryPayments(currentMonthKey, salaryConfig);
+
+    const duePayments = scheduledPayments.filter((p) => p.actualDate <= todayISO);
+    if (duePayments.length === 0) return;
+
+    const existingDescriptions = new Set(
+      transactions
+        .filter((tx) => tx.type === 'income' && tx.category === 'Salario')
+        .map((tx) => (tx.description ?? '').trim().toLowerCase())
+    );
+
+    const missingPayments = duePayments.filter((p) => {
+      const normalized = p.description.trim().toLowerCase();
+      return !existingDescriptions.has(normalized) && !autoRegisteredRef.current.has(normalized);
+    });
+
+    if (missingPayments.length === 0) return;
+
+    let cancelled = false;
+
+    const runAutoRegister = async () => {
+      const createdList: KvTransaction[] = [];
+      for (const payment of missingPayments) {
+        const normalized = payment.description.trim().toLowerCase();
+        autoRegisteredRef.current.add(normalized);
+        try {
+          const created = await createKvTransaction({
+            type: 'income',
+            category: 'Salario',
+            amount: payment.amount,
+            description: payment.description,
+            date: payment.actualDate,
+            debt_id: null,
+          });
+          createdList.push(created);
+        } catch {
+          autoRegisteredRef.current.delete(normalized);
+        }
+      }
+
+      if (!cancelled && createdList.length > 0) {
+        setTransactions((prev) =>
+          [...createdList, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+        );
+      }
+    };
+
+    void runAutoRegister();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, userId, salaryConfig, transactions]);
 
   const addTransaction = useCallback(
     async (input: NewKvTransactionInput) => {
@@ -117,12 +195,6 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     [userId]
   );
 
-  /**
-   * Registra el pago de una cuota en public.kv_debts:
-   * 1. Calcula el monto efectivo (min(monthly_payment, remaining_amount)).
-   * 2. Actualiza remaining_amount, paid_installments y status ('paid' si remaining_amount <= 0).
-   * 3. Inserta automáticamente el movimiento de egreso en public.kv_transactions vinculando debt_id.
-   */
   const payDebtInstallment = useCallback(
     async (debt: KvDebt, customAmount?: number) => {
       if (!userId || debt.status === 'paid' || debt.remaining_amount <= 0) return;
@@ -214,10 +286,6 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     [userId]
   );
 
-  /**
-   * Registra el pago mensual de una suscripción activa en public.kv_transactions
-   * con la categoría de la suscripción y la fecha actual, sin descontar ningún saldo total.
-   */
   const paySubscription = useCallback(
     async (subscription: KvSubscription) => {
       if (!userId || !subscription.is_active) return;
@@ -238,6 +306,49 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       return createdTx;
     },
     [userId]
+  );
+
+  // --- Salario (public.kv_salary_config) ---
+
+  const saveSalaryConfig = useCallback(
+    async (input: UpsertKvSalaryConfigInput) => {
+      if (!userId) return;
+      const saved = await upsertKvSalaryConfig(input);
+      setSalaryConfig(saved);
+      return saved;
+    },
+    [userId]
+  );
+
+  const registerSalaryPayment = useCallback(
+    async (payment: ScheduledSalaryPayment) => {
+      if (!userId || payment.amount <= 0) return;
+
+      const normalized = payment.description.trim().toLowerCase();
+      const alreadyExists = transactions.some(
+        (tx) =>
+          tx.type === 'income' &&
+          tx.category === 'Salario' &&
+          (tx.description ?? '').trim().toLowerCase() === normalized
+      );
+      if (alreadyExists) return;
+
+      autoRegisteredRef.current.add(normalized);
+      const created = await createKvTransaction({
+        type: 'income',
+        category: 'Salario',
+        amount: payment.amount,
+        description: payment.description,
+        date: payment.actualDate,
+        debt_id: null,
+      });
+
+      setTransactions((prev) =>
+        [created, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+      );
+      return created;
+    },
+    [userId, transactions]
   );
 
   // --- Alcancía Hardware (public.kv_savings_goals) ---
@@ -400,6 +511,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     debts,
     subscriptions,
     savingsGoals,
+    salaryConfig,
     metrics,
     loading,
     error,
@@ -414,6 +526,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     toggleSubscriptionActive,
     removeSubscription,
     paySubscription,
+    saveSalaryConfig,
+    registerSalaryPayment,
     addSavingsGoal,
     removeSavingsGoal,
     contributeToGoal,

@@ -1,6 +1,8 @@
 export type TransactionType = 'income' | 'expense';
 export type DebtStatus = 'active' | 'paid';
 export type BillingCycle = 'monthly' | 'yearly';
+export type PaymentFrequency = 'biweekly' | 'monthly';
+export type ShiftRule = 'previous' | 'next';
 
 export const EXPENSE_CATEGORIES = [
   'Transporte',
@@ -110,6 +112,34 @@ export interface NewKvSubscriptionInput {
 }
 
 /**
+ * Tabla: public.kv_salary_config
+ */
+export interface KvSalaryConfig {
+  id: string;
+  user_id: string;
+  monthly_amount: number;
+  payment_frequency: PaymentFrequency;
+  pay_days: number[];
+  exclude_saturdays: boolean;
+  exclude_sundays: boolean;
+  non_working_dates: string[]; // 'YYYY-MM-DD'[]
+  shift_rule: ShiftRule;
+  auto_register: boolean;
+  updated_at: string;
+}
+
+export interface UpsertKvSalaryConfigInput {
+  monthly_amount: number;
+  payment_frequency: PaymentFrequency;
+  pay_days: number[];
+  exclude_saturdays: boolean;
+  exclude_sundays: boolean;
+  non_working_dates: string[];
+  shift_rule: ShiftRule;
+  auto_register: boolean;
+}
+
+/**
  * Tabla: public.kv_savings_goals
  */
 export interface KvSavingsGoal {
@@ -127,6 +157,11 @@ export interface NewKvSavingsGoalInput {
   target_amount: number;
   current_amount: number;
   reference_url?: string | null;
+}
+
+export interface TransactionFilterOptions {
+  type?: 'all' | TransactionType;
+  category?: string;
 }
 
 export interface MonthlyCashflowMetrics {
@@ -148,4 +183,10 @@ export interface MonthlyCashflowMetrics {
   }>;
 }
 
-export type ActiveTab = 'dashboard' | 'debts' | 'subscriptions' | 'transactions' | 'hardware';
+export type ActiveTab =
+  | 'dashboard'
+  | 'debts'
+  | 'subscriptions'
+  | 'salary'
+  | 'transactions'
+  | 'hardware';

@@ -1,6 +1,8 @@
+import type { KeyboardEvent } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
+  Banknote,
   CalendarClock,
   CalendarSync,
   CheckCircle2,
@@ -9,15 +11,23 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import { formatCOP, formatMonthLabel, getDaysUntilBillingDay } from '../lib/format';
+import {
+  formatCOP,
+  formatMonthLabel,
+  formatShortDate,
+  getDaysUntilBillingDay,
+} from '../lib/format';
+import { getNextUpcomingSalaryPayment } from '../lib/salary';
 import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
 import type {
   ActiveTab,
   KvDebt,
+  KvSalaryConfig,
   KvSavingsGoal,
   KvSubscription,
   KvTransaction,
   MonthlyCashflowMetrics,
+  TransactionFilterOptions,
 } from '../types/database';
 
 interface DashboardViewProps {
@@ -26,9 +36,17 @@ interface DashboardViewProps {
   subscriptions: KvSubscription[];
   transactions: KvTransaction[];
   savingsGoals: KvSavingsGoal[];
-  onNavigate: (tab: ActiveTab) => void;
+  salaryConfig: KvSalaryConfig | null;
+  onNavigate: (tab: ActiveTab, filter?: TransactionFilterOptions) => void;
   onQuickPayDebt: (debt: KvDebt) => Promise<void>;
   onQuickPaySubscription: (sub: KvSubscription) => Promise<void>;
+}
+
+function handleCardKeyDown(e: KeyboardEvent, action: () => void) {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    action();
+  }
 }
 
 export function DashboardView({
@@ -37,6 +55,7 @@ export function DashboardView({
   subscriptions,
   transactions,
   savingsGoals,
+  salaryConfig,
   onNavigate,
   onQuickPayDebt,
   onQuickPaySubscription,
@@ -55,6 +74,7 @@ export function DashboardView({
 
   const activeDebts = debts.filter((d) => d.status === 'active' && d.remaining_amount > 0);
   const activeSubscriptions = subscriptions.filter((s) => s.is_active);
+  const nextSalary = getNextUpcomingSalaryPayment(salaryConfig);
 
   const totalHardwareTarget = savingsGoals.reduce((acc, g) => acc + g.target_amount, 0);
   const totalHardwareSaved = savingsGoals.reduce((acc, g) => acc + g.current_amount, 0);
@@ -64,6 +84,9 @@ export function DashboardView({
       : 0;
 
   const isFreePositive = metrics.realFreeBalance >= 0;
+
+  const interactiveCardClass =
+    'cursor-pointer transition-colors hover:border-purple-500/60 focus:outline-none focus:ring-2 focus:ring-purple-500/50';
 
   return (
     <div className="space-y-6">
@@ -79,8 +102,8 @@ export function DashboardView({
         </div>
         <button
           type="button"
-          onClick={() => onNavigate('transactions')}
-          className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white"
+          onClick={() => onNavigate('transactions', { type: 'all', category: 'all' })}
+          className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white cursor-pointer"
         >
           + Registrar movimiento
         </button>
@@ -88,10 +111,16 @@ export function DashboardView({
 
       {/* Hero KPI: Saldo Real Libre */}
       <div
-        className={`rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+        role="button"
+        tabIndex={0}
+        onClick={() => onNavigate('transactions', { type: 'all', category: 'all' })}
+        onKeyDown={(e) =>
+          handleCardKeyDown(e, () => onNavigate('transactions', { type: 'all', category: 'all' }))
+        }
+        className={`rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 ${interactiveCardClass} ${
           isFreePositive
-            ? 'vault-card-glow'
-            : 'bg-rose-950/30 border border-rose-500/40 shadow-[0_0_24px_-10px_rgba(244,63,94,0.45)]'
+            ? 'vault-card-glow hover:border-purple-400/75'
+            : 'bg-rose-950/30 border border-rose-500/40 shadow-[0_0_24px_-10px_rgba(244,63,94,0.45)] hover:border-rose-400/75'
         }`}
       >
         <div className="space-y-1.5">
@@ -121,25 +150,89 @@ export function DashboardView({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => onNavigate('debts')}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-purple-500/30 hover:border-purple-400 text-zinc-200 transition-colors"
+            onClick={(e) => {
+              e.stopPropagation();
+              onNavigate('debts');
+            }}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-purple-500/35 hover:border-purple-400 hover:bg-purple-600/20 text-zinc-200 transition-colors cursor-pointer"
           >
             Deudas: {formatCOP(metrics.fixedDebtCommitment, false)}
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('subscriptions')}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/30 hover:border-fuchsia-400 text-zinc-200 transition-colors"
+            onClick={(e) => {
+              e.stopPropagation();
+              onNavigate('subscriptions');
+            }}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/35 hover:border-fuchsia-400 hover:bg-fuchsia-600/20 text-zinc-200 transition-colors cursor-pointer"
           >
             Mensualidades: {formatCOP(metrics.activeSubscriptionsCommitment, false)}
           </button>
         </div>
       </div>
 
+      {/* Next Salary Payday Indicator */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => onNavigate('salary')}
+        onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('salary'))}
+        className={`vault-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${interactiveCardClass}`}
+      >
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+            <Banknote className="w-5 h-5 text-emerald-400" />
+          </div>
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              Próximo Día de Pago de Salario
+            </p>
+            {nextSalary ? (
+              <p className="text-sm font-semibold text-white mt-0.5">
+                {nextSalary.payment.label}:{' '}
+                <span className="text-emerald-400">
+                  {formatCOP(nextSalary.payment.amount)}
+                </span>{' '}
+                ·{' '}
+                <span className="text-purple-300">
+                  {formatShortDate(nextSalary.payment.actualDate)}
+                </span>{' '}
+                <span className="text-xs font-normal text-zinc-400">
+                  (
+                  {nextSalary.daysUntil === 0
+                    ? 'hoy'
+                    : nextSalary.daysUntil === 1
+                      ? 'mañana'
+                      : `en ${nextSalary.daysUntil} días`}
+                  )
+                </span>
+              </p>
+            ) : (
+              <p className="text-sm text-zinc-300 mt-0.5">
+                Configura tu salario quincenal o mensual con cálculo automático de días hábiles.
+              </p>
+            )}
+          </div>
+        </div>
+        <span className="text-xs font-semibold text-purple-300 self-start sm:self-center shrink-0">
+          {nextSalary ? 'Ver calendario Salario →' : 'Configurar Salario →'}
+        </span>
+      </div>
+
       {/* 4 Breakdown KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Ingresos del Mes */}
-        <div className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-3">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('transactions', { type: 'income', category: 'all' })}
+          onKeyDown={(e) =>
+            handleCardKeyDown(e, () =>
+              onNavigate('transactions', { type: 'income', category: 'all' })
+            )
+          }
+          className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-3 ${interactiveCardClass}`}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
               Ingresos del Mes
@@ -152,12 +245,22 @@ export function DashboardView({
             <p className="text-2xl font-bold text-emerald-400 tracking-tight">
               {formatCOP(metrics.monthlyIncome)}
             </p>
-            <p className="text-xs text-zinc-500 mt-1">Entradas registradas en el periodo</p>
+            <p className="text-xs text-zinc-500 mt-1">Ver movimientos de ingresos →</p>
           </div>
         </div>
 
         {/* Gastos Variables */}
-        <div className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-3">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('transactions', { type: 'expense', category: 'all' })}
+          onKeyDown={(e) =>
+            handleCardKeyDown(e, () =>
+              onNavigate('transactions', { type: 'expense', category: 'all' })
+            )
+          }
+          className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-3 ${interactiveCardClass}`}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
               Gastos Variables
@@ -177,7 +280,13 @@ export function DashboardView({
         </div>
 
         {/* Cuotas de Deudas (kv_debts) */}
-        <div className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-3">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('debts')}
+          onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('debts'))}
+          className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-3 ${interactiveCardClass}`}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
               Cuotas de Deudas
@@ -202,7 +311,13 @@ export function DashboardView({
         </div>
 
         {/* Mensualidades Activas (kv_subscriptions) */}
-        <div className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-3">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('subscriptions')}
+          onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('subscriptions'))}
+          className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-3 ${interactiveCardClass}`}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
               Mensualidades Activas
@@ -232,19 +347,19 @@ export function DashboardView({
       {/* Middle grid: Deudas Activas + Mensualidades Activas */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Cuotas de Deudas Activas */}
-        <section className="vault-card rounded-2xl p-5 space-y-4">
+        <section
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('debts')}
+          onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('debts'))}
+          className={`vault-card rounded-2xl p-5 space-y-4 ${interactiveCardClass}`}
+        >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CalendarClock className="w-4 h-4 text-purple-400" />
               <h3 className="text-base font-semibold text-white">Cuotas de Deudas Activas</h3>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('debts')}
-              className="text-xs font-medium text-purple-400 hover:text-purple-300"
-            >
-              Ver deudas →
-            </button>
+            <span className="text-xs font-medium text-purple-400">Ver deudas →</span>
           </div>
 
           {activeDebts.length === 0 ? (
@@ -260,7 +375,7 @@ export function DashboardView({
                 return (
                   <div
                     key={debt.id}
-                    className="rounded-xl bg-[#0b0a12] border border-purple-500/15 p-3.5 flex items-center justify-between gap-3"
+                    className="rounded-xl bg-[#0b0a12] border border-purple-500/15 hover:border-purple-500/45 p-3.5 flex items-center justify-between gap-3 transition-colors"
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-white truncate">
@@ -281,8 +396,11 @@ export function DashboardView({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void onQuickPayDebt(debt)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onQuickPayDebt(debt);
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 cursor-pointer"
                       >
                         Pagar cuota
                       </button>
@@ -295,19 +413,19 @@ export function DashboardView({
         </section>
 
         {/* Mensualidades y Suscripciones Activas */}
-        <section className="vault-card rounded-2xl p-5 space-y-4">
+        <section
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('subscriptions')}
+          onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('subscriptions'))}
+          className={`vault-card rounded-2xl p-5 space-y-4 ${interactiveCardClass}`}
+        >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CalendarSync className="w-4 h-4 text-fuchsia-400" />
               <h3 className="text-base font-semibold text-white">Mensualidades Activas</h3>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('subscriptions')}
-              className="text-xs font-medium text-purple-400 hover:text-purple-300"
-            >
-              Ver todas →
-            </button>
+            <span className="text-xs font-medium text-purple-400">Ver todas →</span>
           </div>
 
           {activeSubscriptions.length === 0 ? (
@@ -325,7 +443,7 @@ export function DashboardView({
                 return (
                   <div
                     key={sub.id}
-                    className="rounded-xl bg-[#0b0a12] border border-fuchsia-500/15 p-3.5 flex items-center justify-between gap-3"
+                    className="rounded-xl bg-[#0b0a12] border border-fuchsia-500/15 hover:border-fuchsia-500/45 p-3.5 flex items-center justify-between gap-3 transition-colors"
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-white truncate">
@@ -348,8 +466,11 @@ export function DashboardView({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void onQuickPaySubscription(sub)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-600/20 hover:bg-fuchsia-600/35 text-fuchsia-200 border border-fuchsia-500/40 transition-colors shrink-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onQuickPaySubscription(sub);
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-600/20 hover:bg-fuchsia-600/35 text-fuchsia-200 border border-fuchsia-500/40 transition-colors shrink-0 cursor-pointer"
                       >
                         Pagar mes
                       </button>
@@ -371,8 +492,8 @@ export function DashboardView({
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('transactions')}
-            className="text-xs font-medium text-purple-400 hover:text-purple-300"
+            onClick={() => onNavigate('transactions', { type: 'expense', category: 'all' })}
+            className="text-xs font-medium text-purple-400 hover:text-purple-300 cursor-pointer"
           >
             Ver historial →
           </button>
@@ -383,9 +504,22 @@ export function DashboardView({
             Aún no hay egresos registrados en {formatMonthLabel(metrics.monthKey)}.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2.5">
             {metrics.categoryBreakdown.map((item) => (
-              <div key={item.category} className="space-y-1.5">
+              <div
+                key={item.category}
+                role="button"
+                tabIndex={0}
+                onClick={() =>
+                  onNavigate('transactions', { type: 'expense', category: item.category })
+                }
+                onKeyDown={(e) =>
+                  handleCardKeyDown(e, () =>
+                    onNavigate('transactions', { type: 'expense', category: item.category })
+                  )
+                }
+                className="space-y-1.5 rounded-xl p-2 -mx-2 hover:bg-purple-500/10 border border-transparent hover:border-purple-500/35 transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+              >
                 <div className="flex items-center justify-between text-sm">
                   <span className="font-medium text-zinc-200">{item.category}</span>
                   <span className="text-zinc-300 font-semibold">
@@ -395,7 +529,7 @@ export function DashboardView({
                 </div>
                 <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-purple-600 to-purple-400 transition-all duration-300"
+                    className="h-full rounded-full bg-gradient-to-r from-purple-600 to-purple-400"
                     style={{ width: `${Math.max(4, item.percentage)}%` }}
                   />
                 </div>
@@ -406,7 +540,13 @@ export function DashboardView({
       </section>
 
       {/* Hardware Vault Summary Banner */}
-      <section className="vault-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <section
+        role="button"
+        tabIndex={0}
+        onClick={() => onNavigate('hardware')}
+        onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('hardware'))}
+        className={`vault-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${interactiveCardClass}`}
+      >
         <div className="flex items-start gap-3.5">
           <div className="w-11 h-11 rounded-xl bg-purple-600/20 border border-purple-500/35 flex items-center justify-center shrink-0">
             <Cpu className="w-5 h-5 text-purple-400" />
@@ -428,13 +568,9 @@ export function DashboardView({
             )}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('hardware')}
-          className="px-4 py-2 rounded-xl text-xs font-semibold border border-purple-500/35 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 transition-colors self-start sm:self-center shrink-0"
-        >
+        <span className="px-4 py-2 rounded-xl text-xs font-semibold border border-purple-500/35 bg-purple-500/10 text-purple-200 self-start sm:self-center shrink-0">
           Ir a Alcancía ({hardwareProgress}%) →
-        </button>
+        </span>
       </section>
     </div>
   );

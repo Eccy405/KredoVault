@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowDownCircle,
   ArrowUpCircle,
@@ -7,6 +7,7 @@ import {
   Plus,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   exportTransactionsToExcelCSV,
@@ -21,12 +22,15 @@ import {
   SUBSCRIPTION_CATEGORIES,
   type KvTransaction,
   type NewKvTransactionInput,
+  type TransactionFilterOptions,
   type TransactionType,
 } from '../types/database';
 
 interface TransactionsViewProps {
   transactions: KvTransaction[];
   selectedMonth: string;
+  initialFilter?: TransactionFilterOptions | null;
+  onClearInitialFilter?: () => void;
   onMonthChange: (month: string) => void;
   onAddTransaction: (input: NewKvTransactionInput) => Promise<unknown>;
   onDeleteTransaction: (id: string) => Promise<void>;
@@ -35,6 +39,8 @@ interface TransactionsViewProps {
 export function TransactionsView({
   transactions,
   selectedMonth,
+  initialFilter,
+  onClearInitialFilter,
   onMonthChange,
   onAddTransaction,
   onDeleteTransaction,
@@ -48,9 +54,29 @@ export function TransactionsView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Filters
-  const [filterType, setFilterType] = useState<'all' | TransactionType>('all');
-  const [filterCategory, setFilterCategory] = useState<string>('all');
+  const [filterType, setFilterType] = useState<'all' | TransactionType>(
+    initialFilter?.type ?? 'all'
+  );
+  const [filterCategory, setFilterCategory] = useState<string>(
+    initialFilter?.category ?? 'all'
+  );
   const [searchTerm, setSearchTerm] = useState('');
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    setFilterType(initialFilter.type ?? 'all');
+    setFilterCategory(initialFilter.category ?? 'all');
+  }, [initialFilter]);
+
+  const hasActiveFilters =
+    filterType !== 'all' || filterCategory !== 'all' || searchTerm.trim() !== '';
+
+  const clearAllFilters = () => {
+    setFilterType('all');
+    setFilterCategory('all');
+    setSearchTerm('');
+    onClearInitialFilter?.();
+  };
 
   const availableCategories = type === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
 
@@ -267,9 +293,21 @@ export function TransactionsView({
 
       {/* Filters bar */}
       <div className="vault-card rounded-2xl p-4 space-y-3">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-          <Filter className="w-3.5 h-3.5 text-purple-400" />
-          Filtros del Historial
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            <Filter className="w-3.5 h-3.5 text-purple-400" />
+            Filtros del Historial
+          </div>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="inline-flex items-center gap-1 text-xs font-medium text-purple-300 hover:text-purple-200 px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/30 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              Limpiar filtros
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
