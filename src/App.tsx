@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   ArrowLeftRight,
+  CalendarSync,
   Cpu,
   CreditCard,
   LayoutDashboard,
@@ -13,6 +14,7 @@ import { AuthView } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
 import { DebtsView } from './components/DebtsView';
 import { HardwareVaultView } from './components/HardwareVaultView';
+import { SubscriptionsView } from './components/SubscriptionsView';
 import { TransactionsView } from './components/TransactionsView';
 import { useKredoData } from './hooks/useKredoData';
 import { getCurrentMonthKey } from './lib/format';
@@ -27,8 +29,9 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Inicio', icon: LayoutDashboard },
   { id: 'debts', label: 'Deudas y Cuotas', shortLabel: 'Deudas', icon: CreditCard },
+  { id: 'subscriptions', label: 'Mensualidades', shortLabel: 'Fijos', icon: CalendarSync },
   { id: 'transactions', label: 'Movimientos', shortLabel: 'Gastos', icon: ArrowLeftRight },
-  { id: 'hardware', label: 'Alcancía Hardware', shortLabel: 'Hardware', icon: Cpu },
+  { id: 'hardware', label: 'Alcancía Hardware', shortLabel: 'PC', icon: Cpu },
 ];
 
 export default function App() {
@@ -66,6 +69,7 @@ export default function App() {
   const {
     transactions,
     debts,
+    subscriptions,
     savingsGoals,
     metrics,
     loading,
@@ -76,6 +80,11 @@ export default function App() {
     addDebt,
     removeDebt,
     payDebtInstallment,
+    addSubscription,
+    editSubscription,
+    toggleSubscriptionActive,
+    removeSubscription,
+    paySubscription,
     addSavingsGoal,
     removeSavingsGoal,
     contributeToGoal,
@@ -234,11 +243,15 @@ export default function App() {
               <DashboardView
                 metrics={metrics}
                 debts={debts}
+                subscriptions={subscriptions}
                 transactions={transactions}
                 savingsGoals={savingsGoals}
                 onNavigate={setActiveTab}
                 onQuickPayDebt={async (debt) => {
                   await payDebtInstallment(debt);
+                }}
+                onQuickPaySubscription={async (sub) => {
+                  await paySubscription(sub);
                 }}
               />
             )}
@@ -251,6 +264,19 @@ export default function App() {
                 onAddDebt={addDebt}
                 onPayInstallment={(debt) => payDebtInstallment(debt)}
                 onDeleteDebt={removeDebt}
+              />
+            )}
+
+            {activeTab === 'subscriptions' && (
+              <SubscriptionsView
+                subscriptions={subscriptions}
+                transactions={transactions}
+                selectedMonth={selectedMonth}
+                onAddSubscription={addSubscription}
+                onEditSubscription={editSubscription}
+                onToggleActive={toggleSubscriptionActive}
+                onPaySubscription={paySubscription}
+                onDeleteSubscription={removeSubscription}
               />
             )}
 
@@ -276,9 +302,9 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#12101c]/95 backdrop-blur-md border-t border-purple-500/20 px-2 py-1.5">
-        <div className="grid grid-cols-4 gap-1 max-w-md mx-auto">
+      {/* Mobile Bottom Navigation (5 items) */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#12101c]/95 backdrop-blur-md border-t border-purple-500/20 px-1.5 py-1.5">
+        <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -287,7 +313,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-medium transition-colors ${
+                className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
                   isActive
                     ? 'text-purple-300 bg-purple-600/20'
                     : 'text-zinc-500 hover:text-zinc-300'

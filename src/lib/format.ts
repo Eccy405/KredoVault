@@ -80,6 +80,33 @@ export function formatShortDate(isoDate: string): string {
 }
 
 /**
+ * Calcula cuántos días faltan para el próximo cobro según billing_day (1-31).
+ * Retorna 0 si el cobro es hoy.
+ */
+export function getDaysUntilBillingDay(billingDay: number): number {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const clampedDay = Math.min(31, Math.max(1, Math.round(billingDay)));
+
+  const lastDayCurrentMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+  let target = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    Math.min(clampedDay, lastDayCurrentMonth)
+  );
+
+  if (target < today) {
+    const nextMonthYear = today.getMonth() === 11 ? today.getFullYear() + 1 : today.getFullYear();
+    const nextMonth = (today.getMonth() + 1) % 12;
+    const lastDayNextMonth = new Date(nextMonthYear, nextMonth + 1, 0).getDate();
+    target = new Date(nextMonthYear, nextMonth, Math.min(clampedDay, lastDayNextMonth));
+  }
+
+  const diffMs = target.getTime() - today.getTime();
+  return Math.round(diffMs / (1000 * 60 * 60 * 24));
+}
+
+/**
  * Genera y descarga un archivo CSV compatible con Microsoft Excel (UTF-8 con BOM y separador ';').
  */
 export function exportTransactionsToExcelCSV(

@@ -2,23 +2,29 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   createKvDebt,
   createKvSavingsGoal,
+  createKvSubscription,
   createKvTransaction,
   deleteKvDebt,
   deleteKvSavingsGoal,
+  deleteKvSubscription,
   deleteKvTransaction,
   fetchAllKvData,
   updateKvDebt,
   updateKvSavingsGoal,
+  updateKvSubscription,
 } from '../lib/storage';
 import { getTodayISO } from '../lib/format';
-import type {
-  KvDebt,
-  KvSavingsGoal,
-  KvTransaction,
-  MonthlyCashflowMetrics,
-  NewKvDebtInput,
-  NewKvSavingsGoalInput,
-  NewKvTransactionInput,
+import {
+  SUBSCRIPTION_CATEGORIES,
+  type KvDebt,
+  type KvSavingsGoal,
+  type KvSubscription,
+  type KvTransaction,
+  type MonthlyCashflowMetrics,
+  type NewKvDebtInput,
+  type NewKvSavingsGoalInput,
+  type NewKvSubscriptionInput,
+  type NewKvTransactionInput,
 } from '../types/database';
 
 interface UseKredoDataParams {
@@ -26,9 +32,16 @@ interface UseKredoDataParams {
   selectedMonth: string; // YYYY-MM
 }
 
+const SUBSCRIPTION_CATEGORY_SET = new Set<string>(SUBSCRIPTION_CATEGORIES);
+
+export function getSubscriptionPaymentDescription(subscriptionName: string): string {
+  return `Mensualidad: ${subscriptionName}`;
+}
+
 export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   const [transactions, setTransactions] = useState<KvTransaction[]>([]);
   const [debts, setDebts] = useState<KvDebt[]>([]);
+  const [subscriptions, setSubscriptions] = useState<KvSubscription[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<KvSavingsGoal[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +50,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     if (!userId) {
       setTransactions([]);
       setDebts([]);
+      setSubscriptions([]);
       setSavingsGoals([]);
       setLoading(false);
       return;
@@ -48,6 +62,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       const data = await fetchAllKvData();
       setTransactions(data.transactions);
       setDebts(data.debts);
+      setSubscriptions(data.subscriptions);
       setSavingsGoals(data.savingsGoals);
     } catch (err) {
       const message =
@@ -147,6 +162,86 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     [userId]
   );
 
+  // --- Mensualidades y Suscripciones (public.kv_subscriptions) ---
+
+  const addSubscription = useCallback(
+    async (input: NewKvSubscriptionInput) => {
+      if (!userId) return;
+      const created = await createKvSubscription(input);
+      setSubscriptions((prev) =>
+        [...prev, created].sort((a, b) => a.billing_day - b.billing_day)
+      );
+      return created;
+    },
+    [userId]
+  );
+
+  const editSubscription = useCallback(
+    async (
+      id: string,
+      patch: Partial<
+        Pick<
+          KvSubscription,
+          'name' | 'category' | 'monthly_amount' | 'billing_day' | 'billing_cycle' | 'is_active'
+        >
+      >
+    ) => {
+      if (!userId) return;
+      const updated = await updateKvSubscription(id, patch);
+      setSubscriptions((prev) =>
+        prev
+          .map((s) => (s.id === id ? updated : s))
+          .sort((a, b) => a.billing_day - b.billing_day)
+      );
+      return updated;
+    },
+    [userId]
+  );
+
+  const toggleSubscriptionActive = useCallback(
+    async (subscription: KvSubscription) => {
+      return editSubscription(subscription.id, { is_active: !subscription.is_active });
+    },
+    [editSubscription]
+  );
+
+  const removeSubscription = useCallback(
+    async (id: string) => {
+      if (!userId) return;
+      await deleteKvSubscription(id);
+      setSubscriptions((prev) => prev.filter((s) => s.id !== id));
+    },
+    [userId]
+  );
+
+  /**
+   * Registra el pago mensual de una suscripción activa en public.kv_transactions
+   * con la categoría de la suscripción y la fecha actual, sin descontar ningún saldo total.
+   */
+  const paySubscription = useCallback(
+    async (subscription: KvSubscription) => {
+      if (!userId || !subscription.is_active) return;
+
+      const createdTx = await createKvTransaction({
+        type: 'expense',
+        category: subscription.category,
+        amount: subscription.monthly_amount,
+        description: getSubscriptionPaymentDescription(subscription.name),
+        date: getTodayISO(),
+        debt_id: null,
+      });
+
+      setTransactions((prev) =>
+        [createdTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+      );
+
+      return createdTx;
+    },
+    [userId]
+  );
+
+  // --- Alcancía Hardware (public.kv_savings_goals) ---
+
   const addSavingsGoal = useCallback(
     async (input: NewKvSavingsGoalInput) => {
       if (!userId) return;
@@ -206,10 +301,17 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     const isDebtTx = (tx: KvTransaction) =>
       tx.type === 'expense' && (tx.category === 'Deudas' || tx.debt_id !== null);
 
+    const isSubscriptionTx = (tx: KvTransaction) =>
+      tx.type === 'expense' &&
+      !isDebtTx(tx) &&
+      (SUBSCRIPTION_CATEGORY_SET.has(tx.category) ||
+        (tx.description ?? '').startsWith('Mensualidad:'));
+
     const variableExpenses = monthTx
-      .filter((tx) => tx.type === 'expense' && !isDebtTx(tx))
+      .filter((tx) => tx.type === 'expense' && !isDebtTx(tx) && !isSubscriptionTx(tx))
       .reduce((acc, tx) => acc + tx.amount, 0);
 
+    // 1. Obligación en Deudas (kv_debts)
     const paidDebtThisMonth = monthTx
       .filter(isDebtTx)
       .reduce((acc, tx) => acc + tx.amount, 0);
@@ -227,7 +329,35 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
 
     const fixedDebtCommitment = paidDebtThisMonth + remainingPlannedDebts;
     const pendingDebtThisMonth = remainingPlannedDebts;
-    const realFreeBalance = monthlyIncome - variableExpenses - fixedDebtCommitment;
+
+    // 2. Obligación en Mensualidades Activas (kv_subscriptions)
+    const monthSubscriptionTxs = monthTx.filter(isSubscriptionTx);
+    const paidSubscriptionsThisMonth = monthSubscriptionTxs.reduce(
+      (acc, tx) => acc + tx.amount,
+      0
+    );
+
+    const paidSubscriptionDescs = new Set(
+      monthSubscriptionTxs.map((tx) => (tx.description ?? '').trim().toLowerCase())
+    );
+
+    const remainingPlannedSubscriptions = subscriptions.reduce((acc, sub) => {
+      if (!sub.is_active) return acc;
+      const expectedDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
+      if (paidSubscriptionDescs.has(expectedDesc)) return acc;
+      return acc + sub.monthly_amount;
+    }, 0);
+
+    const activeSubscriptionsCommitment =
+      paidSubscriptionsThisMonth + remainingPlannedSubscriptions;
+    const pendingSubscriptionsThisMonth = remainingPlannedSubscriptions;
+
+    // Saldo Real Libre = Ingresos - Gastos Variables - Deudas - Mensualidades Activas
+    const realFreeBalance =
+      monthlyIncome -
+      variableExpenses -
+      fixedDebtCommitment -
+      activeSubscriptionsCommitment;
 
     const hardwareSavedThisMonth = monthTx
       .filter((tx) => tx.type === 'expense' && tx.category === 'Ahorro Hardware')
@@ -256,15 +386,19 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       fixedDebtCommitment,
       paidDebtThisMonth,
       pendingDebtThisMonth,
+      activeSubscriptionsCommitment,
+      paidSubscriptionsThisMonth,
+      pendingSubscriptionsThisMonth,
       realFreeBalance,
       hardwareSavedThisMonth,
       categoryBreakdown,
     };
-  }, [transactions, debts, selectedMonth]);
+  }, [transactions, debts, subscriptions, selectedMonth]);
 
   return {
     transactions,
     debts,
+    subscriptions,
     savingsGoals,
     metrics,
     loading,
@@ -275,6 +409,11 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     addDebt,
     removeDebt,
     payDebtInstallment,
+    addSubscription,
+    editSubscription,
+    toggleSubscriptionActive,
+    removeSubscription,
+    paySubscription,
     addSavingsGoal,
     removeSavingsGoal,
     contributeToGoal,

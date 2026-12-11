@@ -2,9 +2,11 @@ import { supabase } from './supabase';
 import type {
   KvDebt,
   KvSavingsGoal,
+  KvSubscription,
   KvTransaction,
   NewKvDebtInput,
   NewKvSavingsGoalInput,
+  NewKvSubscriptionInput,
   NewKvTransactionInput,
 } from '../types/database';
 
@@ -30,12 +32,13 @@ async function getAuthenticatedUserId(): Promise<string> {
 export async function fetchAllKvData(): Promise<{
   transactions: KvTransaction[];
   debts: KvDebt[];
+  subscriptions: KvSubscription[];
   savingsGoals: KvSavingsGoal[];
 }> {
   const client = requireSupabase();
   const userId = await getAuthenticatedUserId();
 
-  const [txRes, debtRes, goalRes] = await Promise.all([
+  const [txRes, debtRes, subRes, goalRes] = await Promise.all([
     client
       .from('kv_transactions')
       .select('id, user_id, type, category, description, amount, date, debt_id, created_at')
@@ -50,6 +53,13 @@ export async function fetchAllKvData(): Promise<{
       .eq('user_id', userId)
       .order('due_day', { ascending: true }),
     client
+      .from('kv_subscriptions')
+      .select(
+        'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, created_at'
+      )
+      .eq('user_id', userId)
+      .order('billing_day', { ascending: true }),
+    client
       .from('kv_savings_goals')
       .select('id, user_id, title, target_amount, current_amount, reference_url, created_at')
       .eq('user_id', userId)
@@ -58,6 +68,7 @@ export async function fetchAllKvData(): Promise<{
 
   if (txRes.error) throw txRes.error;
   if (debtRes.error) throw debtRes.error;
+  if (subRes.error) throw subRes.error;
   if (goalRes.error) throw goalRes.error;
 
   return {
@@ -74,6 +85,12 @@ export async function fetchAllKvData(): Promise<{
       paid_installments: Number(row.paid_installments),
       due_day: Number(row.due_day),
     })) as KvDebt[],
+    subscriptions: (subRes.data ?? []).map((row) => ({
+      ...row,
+      monthly_amount: Number(row.monthly_amount),
+      billing_day: Number(row.billing_day),
+      is_active: Boolean(row.is_active),
+    })) as KvSubscription[],
     savingsGoals: (goalRes.data ?? []).map((row) => ({
       ...row,
       target_amount: Number(row.target_amount),
@@ -212,6 +229,81 @@ export async function deleteKvDebt(id: string): Promise<void> {
   if (error) throw error;
 }
 
+export async function createKvSubscription(
+  input: NewKvSubscriptionInput
+): Promise<KvSubscription> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const { data, error } = await client
+    .from('kv_subscriptions')
+    .insert({
+      user_id: userId,
+      name: input.name,
+      category: input.category,
+      monthly_amount: input.monthly_amount,
+      billing_day: input.billing_day,
+      billing_cycle: input.billing_cycle,
+      is_active: input.is_active ?? true,
+    })
+    .select(
+      'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, created_at'
+    )
+    .single();
+
+  if (error) throw error;
+  return {
+    ...data,
+    monthly_amount: Number(data.monthly_amount),
+    billing_day: Number(data.billing_day),
+    is_active: Boolean(data.is_active),
+  } as KvSubscription;
+}
+
+export async function updateKvSubscription(
+  id: string,
+  patch: Partial<
+    Pick<
+      KvSubscription,
+      'name' | 'category' | 'monthly_amount' | 'billing_day' | 'billing_cycle' | 'is_active'
+    >
+  >
+): Promise<KvSubscription> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const { data, error } = await client
+    .from('kv_subscriptions')
+    .update(patch)
+    .eq('id', id)
+    .eq('user_id', userId)
+    .select(
+      'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, created_at'
+    )
+    .single();
+
+  if (error) throw error;
+  return {
+    ...data,
+    monthly_amount: Number(data.monthly_amount),
+    billing_day: Number(data.billing_day),
+    is_active: Boolean(data.is_active),
+  } as KvSubscription;
+}
+
+export async function deleteKvSubscription(id: string): Promise<void> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const { error } = await client
+    .from('kv_subscriptions')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', userId);
+
+  if (error) throw error;
+}
+
 export async function createKvSavingsGoal(
   input: NewKvSavingsGoalInput
 ): Promise<KvSavingsGoal> {
@@ -240,7 +332,9 @@ export async function createKvSavingsGoal(
 
 export async function updateKvSavingsGoal(
   id: string,
-  patch: Partial<Pick<KvSavingsGoal, 'title' | 'target_amount' | 'current_amount' | 'reference_url'>>
+  patch: Partial<
+    Pick<KvSavingsGoal, 'title' | 'target_amount' | 'current_amount' | 'reference_url'>
+  >
 ): Promise<KvSavingsGoal> {
   const client = requireSupabase();
   const userId = await getAuthenticatedUserId();

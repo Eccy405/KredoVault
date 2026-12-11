@@ -1,5 +1,6 @@
 export type TransactionType = 'income' | 'expense';
 export type DebtStatus = 'active' | 'paid';
+export type BillingCycle = 'monthly' | 'yearly';
 
 export const EXPENSE_CATEGORIES = [
   'Transporte',
@@ -18,8 +19,17 @@ export const INCOME_CATEGORIES = [
   'Otros Ingresos',
 ] as const;
 
+export const SUBSCRIPTION_CATEGORIES = [
+  'Suscripciones',
+  'Servicios',
+  'Telefonía/Internet',
+  'Membresías',
+  'Otros',
+] as const;
+
 export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 export type IncomeCategory = (typeof INCOME_CATEGORIES)[number];
+export type SubscriptionCategory = (typeof SUBSCRIPTION_CATEGORIES)[number];
 
 /**
  * Tabla: public.kv_transactions
@@ -76,6 +86,30 @@ export interface NewKvDebtInput {
 }
 
 /**
+ * Tabla: public.kv_subscriptions
+ */
+export interface KvSubscription {
+  id: string;
+  user_id: string;
+  name: string;
+  category: SubscriptionCategory;
+  monthly_amount: number;
+  billing_day: number; // 1-31
+  billing_cycle: BillingCycle;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface NewKvSubscriptionInput {
+  name: string;
+  category: SubscriptionCategory;
+  monthly_amount: number;
+  billing_day: number;
+  billing_cycle: BillingCycle;
+  is_active?: boolean;
+}
+
+/**
  * Tabla: public.kv_savings_goals
  */
 export interface KvSavingsGoal {
@@ -102,6 +136,9 @@ export interface MonthlyCashflowMetrics {
   fixedDebtCommitment: number;
   paidDebtThisMonth: number;
   pendingDebtThisMonth: number;
+  activeSubscriptionsCommitment: number;
+  paidSubscriptionsThisMonth: number;
+  pendingSubscriptionsThisMonth: number;
   realFreeBalance: number;
   hardwareSavedThisMonth: number;
   categoryBreakdown: Array<{
@@ -111,4 +148,4 @@ export interface MonthlyCashflowMetrics {
   }>;
 }
 
-export type ActiveTab = 'dashboard' | 'debts' | 'transactions' | 'hardware';
+export type ActiveTab = 'dashboard' | 'debts' | 'subscriptions' | 'transactions' | 'hardware';

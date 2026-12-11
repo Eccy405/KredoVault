@@ -126,10 +126,10 @@ export function DebtsView({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-purple-400">
-            Obligaciones y Cuotas
+            Créditos, Tarjetas y Préstamos (Cuotas Finitas)
           </p>
           <h2 className="text-2xl font-bold text-white tracking-tight">
-            Deudas y Pagos Mensuales
+            Deudas y Cuotas
           </h2>
         </div>
         <button

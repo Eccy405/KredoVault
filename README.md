@@ -1,6 +1,6 @@
-# KredoVault — Control de Gastos, Deudas & Meta Hardware (COP)
+# KredoVault — Control de Gastos, Deudas, Mensualidades & Meta Hardware (COP)
 
-**KredoVault** es una aplicación web independiente y **mobile-first** de finanzas personales diseñada para controlar tu flujo de caja mensual en **Pesos Colombianos (`$ 150.000 COP`)**, administrar deudas/cuotas y llevar el progreso de tu **Alcancía Hardware PC**, conectada directamente a **Supabase** (Auth + PostgreSQL con Row Level Security).
+**KredoVault** es una aplicación web independiente y **mobile-first** de finanzas personales diseñada para controlar tu flujo de caja mensual en **Pesos Colombianos (`$ 150.000 COP`)**, separando con claridad tus **Deudas a Cuotas**, tus **Mensualidades/Suscripciones recurrentes** y tu **Alcancía Hardware PC**, conectada directamente a **Supabase** (Auth + PostgreSQL con Row Level Security).
 
 ---
 
@@ -8,23 +8,26 @@
 
 - **Autenticación y Persistencia Real en Supabase (RLS):** Inicio de sesión y registro con `Supabase Auth`, enviando `user_id` desde la sesión activa (`supabase.auth.getUser()`) en cada inserción para cumplir con las políticas de Row Level Security.
 - **Dashboard de Flujo de Caja Mensual:**
-  - Tarjetas resumen de **Ingresos del Mes**, **Gastos Variables**, **Compromiso en Deudas** (pagado vs. pendiente) y **Saldo Real Libre** disponible tras descontar tus obligaciones.
-  - Desglose visual por categoría, cuotas activas del mes y resumen de tu Alcancía Hardware.
-- **Módulo de Deudas y Pagos Mensuales (`kv_debts`):**
-  - Registro de deudas con Nombre, Acreedor, Monto Total, Saldo Pendiente, Cuota Mensual, Día de corte/pago (1–31), Total de cuotas y Estado (`active` / `paid`).
-  - Botón **«Registrar Pago de Cuota»** que actualiza `remaining_amount` y `paid_installments`, cambia automáticamente `status` a `'paid'` al liquidar la deuda y crea el egreso vinculado por `debt_id` en `kv_transactions`.
-- **Módulo de Movimientos Rápidos (`kv_transactions`):**
-  - Registro ágil de ingresos y gastos diarios por categoría (`Transporte`, `Comida`, `Mascota`, `Hogar`, `Deudas`, `Ocio`, `Ahorro Hardware`, `Salario`, `Freelance`, etc.).
-  - Filtros combinables por mes, tipo, categoría y búsqueda de texto, con **exportación a CSV compatible con Excel** (UTF-8 con BOM y separador `;`).
-- **Módulo de Alcancía Hardware (`kv_savings_goals`):**
-  - Metas de compra para componentes de PC (`title`, `target_amount`, `current_amount`, `reference_url`) con barra de progreso, saldo faltante en COP y abonos rápidos con registro opcional en `Ahorro Hardware`.
+  - Calcula el **Saldo Real Libre** con separación explícita de obligaciones:
+    `Saldo Real Libre = Ingresos del Mes - Gastos Variables - Cuotas de Deudas (kv_debts) - Mensualidades Activas (kv_subscriptions)`.
+  - Tarjetas diferenciadas para **Ingresos del Mes**, **Gastos Variables**, **Cuotas de Deudas** y **Mensualidades Activas**, además de desglose por categoría y accesos rápidos de pago.
+- **Deudas y Cuotas (`kv_debts`):**
+  - Exclusivo para créditos, tarjetas y préstamos con saldo decreciente y cuotas finitas.
+  - Botón **«Registrar Pago de Cuota»** que actualiza `remaining_amount` y `paid_installments`, marca automáticamente `status = 'paid'` al liquidar la deuda e inserta el egreso vinculado por `debt_id` en `kv_transactions`.
+- **Mensualidades y Suscripciones (`kv_subscriptions`):**
+  - Módulo independiente para cobros recurrentes (`Suscripciones`, `Servicios`, `Telefonía/Internet`, `Membresías`, `Otros`) con tarjetas de **Total Mensualidades Activas (COP/mes)**, **Proyección Anual** y **Cantidad Activa**.
+  - Crear, editar, pausar/reactivar (`is_active`), eliminar, contador visual de días hasta el próximo cobro (`billing_day`) y botón **«Registrar Pago del Mes»** que crea el gasto automáticamente en `kv_transactions`.
+- **Movimientos Rápidos (`kv_transactions`):**
+  - Registro ágil de ingresos y gastos diarios por categoría, filtros por mes/tipo/categoría/búsqueda y **exportación a CSV compatible con Excel** (UTF-8 con BOM y separador `;`).
+- **Alcancía Hardware (`kv_savings_goals`):**
+  - Metas de compra para componentes de PC (`title`, `target_amount`, `current_amount`, `reference_url`) con barra de progreso, saldo faltante en COP y abonos rápidos.
 
 ---
 
 ## Stack Tecnológico
 
 - **Frontend:** React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Lucide Icons
-- **Backend / Base de Datos:** Supabase (`public.kv_transactions`, `public.kv_debts`, `public.kv_savings_goals` con RLS)
+- **Backend / Base de Datos:** Supabase (`public.kv_transactions`, `public.kv_debts`, `public.kv_subscriptions`, `public.kv_savings_goals` con RLS)
 - **Diseño:** Tema oscuro mobile-first (`#09090b`, `#12101c`) con acentos púrpura neón (`#9333ea`, `#a855f7`)
 
 ---
@@ -67,8 +70,9 @@ KredoVault/
 ├── src/
 │   ├── components/
 │   │   ├── AuthView.tsx          # Login / Registro Supabase Auth
-│   │   ├── DashboardView.tsx     # Flujo de caja mensual y KPIs
-│   │   ├── DebtsView.tsx         # Deudas (kv_debts) y pago de cuotas
+│   │   ├── DashboardView.tsx     # Flujo de caja mensual (Deudas vs Mensualidades)
+│   │   ├── DebtsView.tsx         # Créditos y cuotas finitas (kv_debts)
+│   │   ├── SubscriptionsView.tsx # Mensualidades y suscripciones (kv_subscriptions)
 │   │   ├── TransactionsView.tsx  # Movimientos (kv_transactions) y CSV Excel
 │   │   └── HardwareVaultView.tsx # Alcancía Hardware (kv_savings_goals)
 │   ├── hooks/
@@ -76,7 +80,7 @@ KredoVault/
 │   ├── lib/
 │   │   ├── supabase.ts           # Cliente Supabase (import.meta.env)
 │   │   ├── storage.ts            # Consultas directas a kv_* con RLS
-│   │   └── format.ts             # Formato COP y exportador CSV
+│   │   └── format.ts             # Formato COP, días hasta cobro y CSV Excel
 │   └── types/
 │       └── database.ts           # Modelos TypeScript alineados a kv_*
 ├── AI_MEMORY.md                  # Memoria técnica y bitácora de avances

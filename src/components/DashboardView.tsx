@@ -2,17 +2,20 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   CalendarClock,
+  CalendarSync,
   CheckCircle2,
   Cpu,
   CreditCard,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import { formatCOP, formatMonthLabel } from '../lib/format';
+import { formatCOP, formatMonthLabel, getDaysUntilBillingDay } from '../lib/format';
+import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
 import type {
   ActiveTab,
   KvDebt,
   KvSavingsGoal,
+  KvSubscription,
   KvTransaction,
   MonthlyCashflowMetrics,
 } from '../types/database';
@@ -20,19 +23,23 @@ import type {
 interface DashboardViewProps {
   metrics: MonthlyCashflowMetrics;
   debts: KvDebt[];
+  subscriptions: KvSubscription[];
   transactions: KvTransaction[];
   savingsGoals: KvSavingsGoal[];
   onNavigate: (tab: ActiveTab) => void;
   onQuickPayDebt: (debt: KvDebt) => Promise<void>;
+  onQuickPaySubscription: (sub: KvSubscription) => Promise<void>;
 }
 
 export function DashboardView({
   metrics,
   debts,
+  subscriptions,
   transactions,
   savingsGoals,
   onNavigate,
   onQuickPayDebt,
+  onQuickPaySubscription,
 }: DashboardViewProps) {
   const paidDebtIdsThisMonth = new Set(
     transactions
@@ -40,7 +47,14 @@ export function DashboardView({
       .map((tx) => tx.debt_id as string)
   );
 
+  const paidSubDescsThisMonth = new Set(
+    transactions
+      .filter((tx) => tx.type === 'expense' && tx.date.startsWith(metrics.monthKey))
+      .map((tx) => (tx.description ?? '').trim().toLowerCase())
+  );
+
   const activeDebts = debts.filter((d) => d.status === 'active' && d.remaining_amount > 0);
+  const activeSubscriptions = subscriptions.filter((s) => s.is_active);
 
   const totalHardwareTarget = savingsGoals.reduce((acc, g) => acc + g.target_amount, 0);
   const totalHardwareSaved = savingsGoals.reduce((acc, g) => acc + g.current_amount, 0);
@@ -72,38 +86,58 @@ export function DashboardView({
         </button>
       </div>
 
-      {/* 4 Main KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {/* Saldo Real Libre */}
-        <div
-          className={`rounded-2xl p-5 flex flex-col justify-between gap-3 ${
-            isFreePositive
-              ? 'vault-card-glow'
-              : 'bg-rose-950/30 border border-rose-500/40 shadow-[0_0_24px_-10px_rgba(244,63,94,0.45)]'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wide text-purple-200">
-              Saldo Real Libre
-            </span>
-            <div className="w-9 h-9 rounded-xl bg-purple-600/25 border border-purple-400/30 flex items-center justify-center">
+      {/* Hero KPI: Saldo Real Libre */}
+      <div
+        className={`rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+          isFreePositive
+            ? 'vault-card-glow'
+            : 'bg-rose-950/30 border border-rose-500/40 shadow-[0_0_24px_-10px_rgba(244,63,94,0.45)]'
+        }`}
+      >
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-purple-600/25 border border-purple-400/30 flex items-center justify-center">
               <Wallet className="w-4 h-4 text-purple-300" />
             </div>
+            <span className="text-xs font-semibold uppercase tracking-wider text-purple-200">
+              Saldo Real Libre Disponible
+            </span>
           </div>
-          <div>
-            <p
-              className={`text-2xl font-extrabold tracking-tight ${
-                isFreePositive ? 'text-white' : 'text-rose-300'
-              }`}
-            >
-              {formatCOP(metrics.realFreeBalance)}
-            </p>
-            <p className="text-xs text-zinc-400 mt-1">
-              Disponible tras descontar gastos y cuotas del mes
-            </p>
-          </div>
+          <p
+            className={`text-3xl sm:text-4xl font-extrabold tracking-tight ${
+              isFreePositive ? 'text-white' : 'text-rose-300'
+            }`}
+          >
+            {formatCOP(metrics.realFreeBalance)}
+          </p>
+          <p className="text-xs text-zinc-400">
+            Ingresos ({formatCOP(metrics.monthlyIncome, false)}) − Variables (
+            {formatCOP(metrics.variableExpenses, false)}) − Deudas (
+            {formatCOP(metrics.fixedDebtCommitment, false)}) − Mensualidades (
+            {formatCOP(metrics.activeSubscriptionsCommitment, false)})
+          </p>
         </div>
 
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('debts')}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-purple-500/30 hover:border-purple-400 text-zinc-200 transition-colors"
+          >
+            Deudas: {formatCOP(metrics.fixedDebtCommitment, false)}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('subscriptions')}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/30 hover:border-fuchsia-400 text-zinc-200 transition-colors"
+          >
+            Mensualidades: {formatCOP(metrics.activeSubscriptionsCommitment, false)}
+          </button>
+        </div>
+      </div>
+
+      {/* 4 Breakdown KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Ingresos del Mes */}
         <div className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between">
@@ -142,11 +176,11 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Compromiso Fijo en Deudas/Cuotas */}
+        {/* Cuotas de Deudas (kv_debts) */}
         <div className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
-              Compromiso en Deudas
+              Cuotas de Deudas
             </span>
             <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-500/25 flex items-center justify-center">
               <CreditCard className="w-4 h-4 text-purple-400" />
@@ -166,76 +200,60 @@ export function DashboardView({
             </p>
           </div>
         </div>
+
+        {/* Mensualidades Activas (kv_subscriptions) */}
+        <div className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              Mensualidades Activas
+            </span>
+            <div className="w-9 h-9 rounded-xl bg-fuchsia-500/15 border border-fuchsia-500/25 flex items-center justify-center">
+              <CalendarSync className="w-4 h-4 text-fuchsia-400" />
+            </div>
+          </div>
+          <div>
+            <p className="text-2xl font-bold text-fuchsia-300 tracking-tight">
+              {formatCOP(metrics.activeSubscriptionsCommitment)}
+            </p>
+            <p className="text-xs text-zinc-400 mt-1">
+              Pagado:{' '}
+              <span className="text-emerald-400">
+                {formatCOP(metrics.paidSubscriptionsThisMonth, false)}
+              </span>{' '}
+              · Pendiente:{' '}
+              <span className="text-amber-300">
+                {formatCOP(metrics.pendingSubscriptionsThisMonth, false)}
+              </span>
+            </p>
+          </div>
+        </div>
       </div>
 
-      {/* Middle grid: Category Breakdown + Upcoming Debt Payments */}
+      {/* Middle grid: Deudas Activas + Mensualidades Activas */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Desglose por categoría */}
-        <section className="vault-card rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-purple-400" />
-              <h3 className="text-base font-semibold text-white">Gastos por Categoría</h3>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('transactions')}
-              className="text-xs font-medium text-purple-400 hover:text-purple-300"
-            >
-              Ver historial →
-            </button>
-          </div>
-
-          {metrics.categoryBreakdown.length === 0 ? (
-            <div className="py-10 text-center text-sm text-zinc-500">
-              Aún no hay egresos registrados en {formatMonthLabel(metrics.monthKey)}.
-            </div>
-          ) : (
-            <div className="space-y-3.5">
-              {metrics.categoryBreakdown.map((item) => (
-                <div key={item.category} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-medium text-zinc-200">{item.category}</span>
-                    <span className="text-zinc-300 font-semibold">
-                      {formatCOP(item.total)}{' '}
-                      <span className="text-xs font-normal text-zinc-500">({item.percentage}%)</span>
-                    </span>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-purple-600 to-purple-400 transition-all duration-300"
-                      style={{ width: `${Math.max(4, item.percentage)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Compromisos y Cuotas del Mes */}
+        {/* Cuotas de Deudas Activas */}
         <section className="vault-card rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CalendarClock className="w-4 h-4 text-purple-400" />
-              <h3 className="text-base font-semibold text-white">Cuotas y Deudas Activas</h3>
+              <h3 className="text-base font-semibold text-white">Cuotas de Deudas Activas</h3>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('debts')}
               className="text-xs font-medium text-purple-400 hover:text-purple-300"
             >
-              Administrar →
+              Ver deudas →
             </button>
           </div>
 
           {activeDebts.length === 0 ? (
-            <div className="py-10 text-center text-sm text-zinc-500">
+            <div className="py-8 text-center text-sm text-zinc-500">
               No tienes deudas activas registradas.
             </div>
           ) : (
             <div className="space-y-3">
-              {activeDebts.slice(0, 5).map((debt) => {
+              {activeDebts.slice(0, 4).map((debt) => {
                 const isPaidThisMonth = paidDebtIdsThisMonth.has(debt.id);
                 const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
 
@@ -275,7 +293,117 @@ export function DashboardView({
             </div>
           )}
         </section>
+
+        {/* Mensualidades y Suscripciones Activas */}
+        <section className="vault-card rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <CalendarSync className="w-4 h-4 text-fuchsia-400" />
+              <h3 className="text-base font-semibold text-white">Mensualidades Activas</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('subscriptions')}
+              className="text-xs font-medium text-purple-400 hover:text-purple-300"
+            >
+              Ver todas →
+            </button>
+          </div>
+
+          {activeSubscriptions.length === 0 ? (
+            <div className="py-8 text-center text-sm text-zinc-500">
+              No tienes mensualidades o suscripciones activas.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {activeSubscriptions.slice(0, 4).map((sub) => {
+                const isPaidThisMonth = paidSubDescsThisMonth.has(
+                  getSubscriptionPaymentDescription(sub.name).toLowerCase()
+                );
+                const daysLeft = getDaysUntilBillingDay(sub.billing_day);
+
+                return (
+                  <div
+                    key={sub.id}
+                    className="rounded-xl bg-[#0b0a12] border border-fuchsia-500/15 p-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-white truncate">
+                        {sub.name}{' '}
+                        <span className="text-xs font-normal text-zinc-400">· {sub.category}</span>
+                      </p>
+                      <p className="text-xs text-zinc-400 mt-0.5">
+                        Día <span className="text-zinc-200 font-medium">{sub.billing_day}</span> (
+                        {daysLeft === 0 ? 'hoy' : `en ${daysLeft}d`}) ·{' '}
+                        <span className="text-fuchsia-300 font-medium">
+                          {formatCOP(sub.monthly_amount)}
+                        </span>
+                      </p>
+                    </div>
+                    {isPaidThisMonth ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Pagada
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void onQuickPaySubscription(sub)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-600/20 hover:bg-fuchsia-600/35 text-fuchsia-200 border border-fuchsia-500/40 transition-colors shrink-0"
+                      >
+                        Pagar mes
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       </div>
+
+      {/* Category Breakdown */}
+      <section className="vault-card rounded-2xl p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-purple-400" />
+            <h3 className="text-base font-semibold text-white">Gastos por Categoría</h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('transactions')}
+            className="text-xs font-medium text-purple-400 hover:text-purple-300"
+          >
+            Ver historial →
+          </button>
+        </div>
+
+        {metrics.categoryBreakdown.length === 0 ? (
+          <div className="py-8 text-center text-sm text-zinc-500">
+            Aún no hay egresos registrados en {formatMonthLabel(metrics.monthKey)}.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3.5">
+            {metrics.categoryBreakdown.map((item) => (
+              <div key={item.category} className="space-y-1.5">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="font-medium text-zinc-200">{item.category}</span>
+                  <span className="text-zinc-300 font-semibold">
+                    {formatCOP(item.total)}{' '}
+                    <span className="text-xs font-normal text-zinc-500">({item.percentage}%)</span>
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-purple-600 to-purple-400 transition-all duration-300"
+                    style={{ width: `${Math.max(4, item.percentage)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Hardware Vault Summary Banner */}
       <section className="vault-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

@@ -18,6 +18,7 @@ import {
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
+  SUBSCRIPTION_CATEGORIES,
   type KvTransaction,
   type NewKvTransactionInput,
   type TransactionType,
@@ -84,7 +85,11 @@ export function TransactionsView({
   };
 
   const allFilterCategories = useMemo(() => {
-    const set = new Set<string>([...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES]);
+    const set = new Set<string>([
+      ...EXPENSE_CATEGORIES,
+      ...SUBSCRIPTION_CATEGORIES,
+      ...INCOME_CATEGORIES,
+    ]);
     for (const tx of transactions) set.add(tx.category);
     return Array.from(set);
   }, [transactions]);
