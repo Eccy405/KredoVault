@@ -602,24 +602,27 @@ export function DashboardView({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
-              Cuotas de Deudas
+              Deudas · Cuota del Mes
             </span>
             <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-500/25 flex items-center justify-center">
               <CreditCard className="w-4 h-4 text-purple-400" />
             </div>
           </div>
-          <div>
+          <div className="space-y-1.5">
             <p className="text-xl sm:text-2xl font-bold text-purple-300 tracking-tight tabular-nums break-words">
               {formatCOP(metrics.fixedDebtCommitment)}
             </p>
-            <p className="text-xs text-zinc-400 mt-1">
-              Pagado:{' '}
+            <p className="text-xs text-zinc-400">
+              Pagado mes:{' '}
               <span className="text-emerald-400">{formatCOP(metrics.paidDebtThisMonth, false)}</span>{' '}
-              · Pendiente:{' '}
+              · Pendiente mes:{' '}
               <span className="text-amber-300">
                 {formatCOP(metrics.pendingDebtThisMonth, false)}
               </span>
             </p>
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg bg-purple-600/20 border border-purple-500/35 text-purple-200 tabular-nums">
+              Deuda total: {formatCOP(metrics.totalDebtRemaining)}
+            </div>
           </div>
         </div>
 
@@ -667,12 +670,17 @@ export function DashboardView({
           onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('debts'))}
           className={`vault-card rounded-2xl p-5 space-y-4 ${interactiveCardClass}`}
         >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <CalendarClock className="w-4 h-4 text-purple-400" />
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              <CalendarClock className="w-4 h-4 text-purple-400 shrink-0" />
               <h3 className="text-base font-semibold text-white">Cuotas de Deudas Activas</h3>
+              {metrics.totalDebtRemaining > 0 && (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-600/20 border border-purple-500/35 text-purple-200 tabular-nums">
+                  Debes: {formatCOP(metrics.totalDebtRemaining)}
+                </span>
+              )}
             </div>
-            <span className="text-xs font-medium text-purple-400">Ver deudas →</span>
+            <span className="text-xs font-medium text-purple-400 shrink-0">Ver deudas →</span>
           </div>
 
           {activeDebts.length === 0 ? (
@@ -684,40 +692,75 @@ export function DashboardView({
               {activeDebts.slice(0, 4).map((debt) => {
                 const isPaidThisMonth = paidDebtIdsThisMonth.has(debt.id);
                 const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
+                const paidDebtAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
+                const debtProgress =
+                  debt.total_amount > 0
+                    ? Math.min(100, Math.round((paidDebtAmount / debt.total_amount) * 100))
+                    : 0;
 
                 return (
                   <div
                     key={debt.id}
-                    className="rounded-xl bg-[#0b0a12] border border-purple-500/15 hover:border-purple-500/45 p-3.5 flex items-center justify-between gap-3 transition-colors"
+                    className="rounded-xl bg-[#0b0a12] border border-purple-500/15 hover:border-purple-500/45 p-3.5 space-y-2.5 transition-colors"
                   >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white truncate">
-                        {debt.name}{' '}
-                        <span className="text-xs font-normal text-zinc-400">· {debt.creditor}</span>
-                      </p>
-                      <p className="text-xs text-zinc-400 mt-0.5">
-                        Corte día <span className="text-zinc-200 font-medium">{debt.due_day}</span> ·
-                        Cuota{' '}
-                        <span className="text-purple-300 font-medium">{formatCOP(dueAmount)}</span>
-                      </p>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">
+                          {debt.name}{' '}
+                          <span className="text-xs font-normal text-zinc-400">
+                            · {debt.creditor}
+                          </span>
+                        </p>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Corte día{' '}
+                          <span className="text-zinc-200 font-medium">{debt.due_day}</span> · Cuota{' '}
+                          <span className="text-purple-300 font-medium tabular-nums">
+                            {formatCOP(dueAmount)}
+                          </span>
+                        </p>
+                      </div>
+                      {isPaidThisMonth ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Pagada
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onQuickPayDebt(debt);
+                          }}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 cursor-pointer"
+                        >
+                          Pagar cuota
+                        </button>
+                      )}
                     </div>
-                    {isPaidThisMonth ? (
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Pagada
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void onQuickPayDebt(debt);
-                        }}
-                        className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 cursor-pointer"
-                      >
-                        Pagar cuota
-                      </button>
-                    )}
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400 flex-wrap">
+                        <span className="tabular-nums">
+                          Debes:{' '}
+                          <strong className="text-zinc-100">
+                            {formatCOP(debt.remaining_amount)}
+                          </strong>
+                        </span>
+                        <span className="tabular-nums">
+                          Cuotas:{' '}
+                          <strong className="text-purple-300">
+                            {debt.paid_installments} / {debt.total_installments}
+                          </strong>{' '}
+                          ({debtProgress}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-zinc-900 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-purple-600 to-fuchsia-400"
+                          style={{ width: `${debtProgress}%` }}
+                        />
+                      </div>
+                    </div>
                   </div>
                 );
               })}

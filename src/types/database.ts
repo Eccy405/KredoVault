@@ -194,6 +194,7 @@ export interface MonthlyCashflowMetrics {
   fixedDebtCommitment: number;
   paidDebtThisMonth: number;
   pendingDebtThisMonth: number;
+  totalDebtRemaining: number;
   activeSubscriptionsCommitment: number;
   paidSubscriptionsThisMonth: number;
   pendingSubscriptionsThisMonth: number;

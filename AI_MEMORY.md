@@ -127,3 +127,6 @@ KredoVault/
 - **[v1.8 — Cálculo Automático de Cuotas en Formulario de Deudas (`DebtsView.tsx`)]**
   - Cálculo en tiempo real de `Total de cuotas` (`Math.ceil(montoTotal / cuotaMensual)`) y `Cuotas ya pagadas` (`Math.floor((montoTotal - saldoPendiente) / cuotaMensual)`, asumiendo `0` si el saldo pendiente está vacío) al ingresar montos en el formulario de deudas.
   - Soporte de edición manual opcional (override) con etiqueta *«Calculado automáticamente»*, botón *«Recalcular»* y barra resumen en vivo con cuotas totales, pagadas y faltantes.
+- **[v1.9 — Deuda Total Pendiente (`remaining_amount`) en Dashboard (`DashboardView.tsx` y `useKredoData.ts`)]**
+  - Expuesto `totalDebtRemaining` en `useKredoData.ts` (suma de `remaining_amount` de todas las deudas activas) manteniendo intacto el flujo de caja mensual proyectado.
+  - Tarjeta KPI de Deudas y panel «Cuotas de Deudas Activas» actualizados para mostrar tanto la cuota del mes como la deuda total pendiente (`Deuda total: $ ...`), además del saldo pendiente individual, progreso de cuotas (`paid / total`) y mini barra de progreso por fila.

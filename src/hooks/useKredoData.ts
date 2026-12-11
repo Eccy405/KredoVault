@@ -510,6 +510,10 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
 
     const fixedDebtCommitment = paidDebtThisMonth + remainingPlannedDebts;
     const pendingDebtThisMonth = remainingPlannedDebts;
+    const totalDebtRemaining = debts.reduce((acc, debt) => {
+      if (debt.status !== 'active' || debt.remaining_amount <= 0) return acc;
+      return acc + debt.remaining_amount;
+    }, 0);
 
     // 2. Obligación en Mensualidades Activas (kv_subscriptions)
     const monthSubscriptionTxs = monthTx.filter(isSubscriptionTx);
@@ -570,6 +574,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       fixedDebtCommitment,
       paidDebtThisMonth,
       pendingDebtThisMonth,
+      totalDebtRemaining,
       activeSubscriptionsCommitment,
       paidSubscriptionsThisMonth,
       pendingSubscriptionsThisMonth,
