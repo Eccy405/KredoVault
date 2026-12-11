@@ -96,11 +96,32 @@ KredoVault/
 
 ---
 
-## 5. Bitácora de Avances
+## 5. Configuración PWA, Vercel y Pulido Mobile-First
+
+### A. PWA Instalable
+- **Manifiesto (`public/manifest.webmanifest`):** `display: "standalone"`, `orientation: "portrait"`, `start_url: "/"`, `scope: "/"`, `theme_color` y `background_color: "#09090b"`, con iconos PNG locales en `public/icons/` (`icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png` + `icon.svg`).
+- **Meta tags móviles (`index.html`):** `viewport-fit=cover`, `mobile-web-app-capable`, `apple-mobile-web-app-capable`, `apple-mobile-web-app-status-bar-style="black-translucent"` y `apple-touch-icon`.
+- **Service Worker (`public/sw.js` registrado en `src/main.tsx` en producción):** estrategia *network-first* para navegación y assets locales; **nunca** intercepta ni cachea peticiones a `supabase.co`, `/auth/` ni `/rest/`.
+- **Instalación nativa (`src/hooks/usePwaInstall.ts`):** escucha `beforeinstallprompt`, detecta modo `standalone` y muestra un botón discreto **«Instalar App»** en el header móvil y sidebar cuando la instalación está disponible.
+
+### B. Producción en Vercel (`vercel.json`)
+- Rewrite SPA `/((?!assets/|icons/|manifest\.webmanifest|sw\.js).*)` → `/index.html` para evitar errores de MIME en módulos JS o archivos PWA.
+- Headers `Cache-Control: no-cache, no-store, must-revalidate` en `/sw.js` y `/manifest.webmanifest`.
+- Política CSP permitiendo `connect-src 'self' https://*.supabase.co wss://*.supabase.co`.
+
+### C. Ergonomía Mobile-First (360px–430px)
+- Barra inferior de 6 pestañas (`Inicio`, `Deudas`, `Mensual`, `Salario`, `Movim.`, `PC`) con soporte `env(safe-area-inset-bottom)` y objetivos táctiles `min-h-[48px]`.
+- Cero scroll horizontal (`overflow-x: hidden`), números COP con `tabular-nums break-words`, inputs con `16px` (`1rem`) en móvil para evitar zoom automático al enfocar, `min-h-[44px]` y `inputMode="numeric"` en todos los montos y días.
+
+---
+
+## 6. Bitácora de Avances
 
 - **[v1.0 — MVP Base]** Estructura inicial Vite + React + TypeScript + Tailwind CSS, módulos Dashboard, Deudas, Movimientos Rápidos y Alcancía Hardware.
 - **[v1.1 — Integración Real `kv_*` e Identidad `KredoVault`]** Persistencia directa contra `kv_transactions`, `kv_debts` y `kv_savings_goals` con `supabase.auth.getUser()`.
 - **[v1.2 — Separación de Deudas y Mensualidades (`kv_subscriptions`)]** Nuevo módulo independiente `SubscriptionsView.tsx` y separación de obligaciones en Dashboard.
-- **[v1.3 — Dashboard 100 % Interactivo y Módulo «Salario» (`kv_salary_config`)]**
-  - Navegación con filtros opcionales desde todas las tarjetas KPI, filas y categorías del Dashboard hacia `TransactionsView`, `DebtsView`, `SubscriptionsView`, `SalaryView` y `HardwareVaultView`.
-  - Nuevo motor de días hábiles (`src/lib/salary.ts`), vista `SalaryView.tsx` con calendario interactivo de festivos/días no hábiles, persistencia `upsert` en `public.kv_salary_config`, indicador de próximo pago en el Dashboard y auto-registro mensual sin duplicados.
+- **[v1.3 — Dashboard 100 % Interactivo y Módulo «Salario» (`kv_salary_config`)]** Navegación filtrada desde el Dashboard, motor de días hábiles (`src/lib/salary.ts`), calendario de festivos y auto-registro mensual sin duplicados.
+- **[v1.4 — PWA Instalable, Vercel y Pulido Mobile-First]**
+  - Iconos PNG/SVG locales, `manifest.webmanifest`, Service Worker *network-first* (`public/sw.js`) y hook `usePwaInstall` con botón **«Instalar App»**.
+  - `vercel.json` con rewrites excluyendo assets/PWA, `no-cache` en SW/manifest y CSP compatible con Supabase.
+  - Pulido táctil para 360px–430px (`safe-area-inset`, 44px touch targets, 16px inputs en móvil, `inputMode="numeric"`).

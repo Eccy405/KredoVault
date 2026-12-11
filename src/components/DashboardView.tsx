@@ -133,7 +133,7 @@ export function DashboardView({
             </span>
           </div>
           <p
-            className={`text-3xl sm:text-4xl font-extrabold tracking-tight ${
+            className={`text-2xl sm:text-3xl md:text-4xl font-extrabold tracking-tight tabular-nums break-words ${
               isFreePositive ? 'text-white' : 'text-rose-300'
             }`}
           >
@@ -242,7 +242,7 @@ export function DashboardView({
             </div>
           </div>
           <div>
-            <p className="text-2xl font-bold text-emerald-400 tracking-tight">
+            <p className="text-xl sm:text-2xl font-bold text-emerald-400 tracking-tight tabular-nums break-words">
               {formatCOP(metrics.monthlyIncome)}
             </p>
             <p className="text-xs text-zinc-500 mt-1">Ver movimientos de ingresos →</p>
@@ -270,7 +270,7 @@ export function DashboardView({
             </div>
           </div>
           <div>
-            <p className="text-2xl font-bold text-white tracking-tight">
+            <p className="text-xl sm:text-2xl font-bold text-white tracking-tight tabular-nums break-words">
               {formatCOP(metrics.variableExpenses)}
             </p>
             <p className="text-xs text-zinc-500 mt-1">
@@ -296,7 +296,7 @@ export function DashboardView({
             </div>
           </div>
           <div>
-            <p className="text-2xl font-bold text-purple-300 tracking-tight">
+            <p className="text-xl sm:text-2xl font-bold text-purple-300 tracking-tight tabular-nums break-words">
               {formatCOP(metrics.fixedDebtCommitment)}
             </p>
             <p className="text-xs text-zinc-400 mt-1">
@@ -327,7 +327,7 @@ export function DashboardView({
             </div>
           </div>
           <div>
-            <p className="text-2xl font-bold text-fuchsia-300 tracking-tight">
+            <p className="text-xl sm:text-2xl font-bold text-fuchsia-300 tracking-tight tabular-nums break-words">
               {formatCOP(metrics.activeSubscriptionsCommitment)}
             </p>
             <p className="text-xs text-zinc-400 mt-1">
@@ -400,7 +400,7 @@ export function DashboardView({
                           e.stopPropagation();
                           void onQuickPayDebt(debt);
                         }}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 cursor-pointer"
+                        className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 cursor-pointer"
                       >
                         Pagar cuota
                       </button>
@@ -470,7 +470,7 @@ export function DashboardView({
                           e.stopPropagation();
                           void onQuickPaySubscription(sub);
                         }}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-600/20 hover:bg-fuchsia-600/35 text-fuchsia-200 border border-fuchsia-500/40 transition-colors shrink-0 cursor-pointer"
+                        className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-600/20 hover:bg-fuchsia-600/35 text-fuchsia-200 border border-fuchsia-500/40 transition-colors shrink-0 cursor-pointer"
                       >
                         Pagar mes
                       </button>

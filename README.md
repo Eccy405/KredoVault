@@ -66,6 +66,17 @@ npm run build
 
 ---
 
+## Instalar KredoVault en tu Celular (PWA)
+
+KredoVault es una **Progressive Web App (PWA)** instalable directamente desde el navegador:
+
+- **Android (Chrome / Edge):** Abre la URL de KredoVault y toca el botón **«Instalar»** en el encabezado de la app (o en el menú del navegador `⋮` → *Instalar aplicación* / *Agregar a pantalla de inicio*).
+- **iOS (Safari):** Abre KredoVault en Safari, toca el botón **Compartir** (`↑`) y selecciona **«Agregar a inicio»** (*Add to Home Screen*).
+
+La app se abrirá en pantalla completa (`standalone`) con tema oscuro nativo y sincronización en tiempo real con Supabase.
+
+---
+
 ## Estructura del Proyecto
 
 ```text

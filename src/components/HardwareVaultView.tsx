@@ -122,15 +122,21 @@ export function HardwareVaultView({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <p className="text-xs text-purple-200 uppercase font-semibold">Total Ahorrado</p>
-            <p className="text-2xl font-extrabold text-white mt-1">{formatCOP(totalSaved)}</p>
+            <p className="text-xl sm:text-2xl font-extrabold text-white mt-1 tabular-nums break-words">
+              {formatCOP(totalSaved)}
+            </p>
           </div>
           <div>
             <p className="text-xs text-zinc-400 uppercase font-semibold">Precio Meta Total</p>
-            <p className="text-2xl font-bold text-purple-300 mt-1">{formatCOP(totalTarget)}</p>
+            <p className="text-xl sm:text-2xl font-bold text-purple-300 mt-1 tabular-nums break-words">
+              {formatCOP(totalTarget)}
+            </p>
           </div>
           <div>
             <p className="text-xs text-zinc-400 uppercase font-semibold">Saldo Faltante</p>
-            <p className="text-2xl font-bold text-amber-300 mt-1">{formatCOP(totalRemaining)}</p>
+            <p className="text-xl sm:text-2xl font-bold text-amber-300 mt-1 tabular-nums break-words">
+              {formatCOP(totalRemaining)}
+            </p>
           </div>
         </div>
 

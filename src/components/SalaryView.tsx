@@ -342,12 +342,13 @@ export function SalaryView({
               </label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={31}
                 required
                 value={payDay1}
                 onChange={(e) => setPayDay1(e.target.value)}
-                className="vault-input w-full rounded-xl px-3 py-2.5 text-sm"
+                className="vault-input w-full rounded-xl px-3 py-2.5"
               />
             </div>
 
@@ -358,12 +359,13 @@ export function SalaryView({
                 </label>
                 <input
                   type="number"
+                  inputMode="numeric"
                   min={1}
                   max={31}
                   required
                   value={payDay2}
                   onChange={(e) => setPayDay2(e.target.value)}
-                  className="vault-input w-full rounded-xl px-3 py-2.5 text-sm"
+                  className="vault-input w-full rounded-xl px-3 py-2.5"
                 />
               </div>
             )}
@@ -549,22 +551,22 @@ export function SalaryView({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 self-start sm:self-auto">
+          <div className="flex items-center gap-1.5 sm:gap-2 self-start sm:self-auto">
             <button
               type="button"
               onClick={() => setCalendarMonth((m) => shiftMonthKey(m, -1))}
-              className="p-2 rounded-xl bg-[#0b0a12] border border-purple-500/25 hover:border-purple-400 text-zinc-300 transition-colors"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0b0a12] border border-purple-500/25 hover:border-purple-400 text-zinc-300 transition-colors cursor-pointer"
               aria-label="Mes anterior"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <span className="text-sm font-semibold text-white min-w-[140px] text-center">
+            <span className="text-xs sm:text-sm font-semibold text-white min-w-[116px] sm:min-w-[140px] text-center">
               {formatMonthLabel(calendarMonth)}
             </span>
             <button
               type="button"
               onClick={() => setCalendarMonth((m) => shiftMonthKey(m, 1))}
-              className="p-2 rounded-xl bg-[#0b0a12] border border-purple-500/25 hover:border-purple-400 text-zinc-300 transition-colors"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0b0a12] border border-purple-500/25 hover:border-purple-400 text-zinc-300 transition-colors cursor-pointer"
               aria-label="Mes siguiente"
             >
               <ChevronRight className="w-4 h-4" />
@@ -572,7 +574,7 @@ export function SalaryView({
             <button
               type="button"
               onClick={() => setCalendarMonth(getCurrentMonthKey())}
-              className="px-3 py-1.5 rounded-xl text-xs font-medium bg-[#0b0a12] border border-zinc-800 hover:border-purple-500/40 text-zinc-300"
+              className="min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-medium bg-[#0b0a12] border border-zinc-800 hover:border-purple-500/40 text-zinc-300 cursor-pointer"
             >
               Hoy
             </button>
@@ -592,7 +594,7 @@ export function SalaryView({
         )}
 
         {/* Weekday Headers */}
-        <div className="grid grid-cols-7 gap-1.5 text-center">
+        <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center">
           {WEEKDAY_HEADERS.map((day) => (
             <div key={day} className="text-[11px] font-semibold uppercase text-zinc-500 py-1">
               {day}
@@ -637,7 +639,7 @@ export function SalaryView({
                       ? 'Festivo marcado (clic para quitar)'
                       : 'Clic para marcar como festivo / día no hábil'
                 }
-                className={`h-14 sm:h-16 rounded-xl border p-1.5 flex flex-col items-start justify-between transition-colors cursor-pointer text-left ${cellStyle} ${
+                className={`min-h-[48px] sm:h-16 rounded-xl border p-1 sm:p-1.5 flex flex-col items-start justify-between transition-colors cursor-pointer text-left min-w-0 ${cellStyle} ${
                   isToday ? 'ring-1 ring-purple-400' : ''
                 }`}
               >

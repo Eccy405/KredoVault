@@ -307,12 +307,13 @@ export function SubscriptionsView({
               <label className="text-xs font-medium text-zinc-300">Día de cobro (1-31)</label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={31}
                 required
                 value={billingDay}
                 onChange={(e) => setBillingDay(e.target.value)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
             </div>
 

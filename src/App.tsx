@@ -6,6 +6,7 @@ import {
   CalendarSync,
   Cpu,
   CreditCard,
+  Download,
   LayoutDashboard,
   LogOut,
   RefreshCw,
@@ -19,6 +20,7 @@ import { SalaryView } from './components/SalaryView';
 import { SubscriptionsView } from './components/SubscriptionsView';
 import { TransactionsView } from './components/TransactionsView';
 import { useKredoData } from './hooks/useKredoData';
+import { usePwaInstall } from './hooks/usePwaInstall';
 import { getCurrentMonthKey } from './lib/format';
 import { supabase } from './lib/supabase';
 import type { ActiveTab, TransactionFilterOptions } from './types/database';
@@ -31,9 +33,9 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Inicio', icon: LayoutDashboard },
   { id: 'debts', label: 'Deudas y Cuotas', shortLabel: 'Deudas', icon: CreditCard },
-  { id: 'subscriptions', label: 'Mensualidades', shortLabel: 'Fijos', icon: CalendarSync },
+  { id: 'subscriptions', label: 'Mensualidades', shortLabel: 'Mensual', icon: CalendarSync },
   { id: 'salary', label: 'Salario', shortLabel: 'Salario', icon: Banknote },
-  { id: 'transactions', label: 'Movimientos', shortLabel: 'Gastos', icon: ArrowLeftRight },
+  { id: 'transactions', label: 'Movimientos', shortLabel: 'Movim.', icon: ArrowLeftRight },
   { id: 'hardware', label: 'Alcancía Hardware', shortLabel: 'PC', icon: Cpu },
 ];
 
@@ -43,6 +45,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
   const [txFilter, setTxFilter] = useState<TransactionFilterOptions | null>(null);
+  const { canInstall, promptInstall } = usePwaInstall();
 
   useEffect(() => {
     if (!supabase) {
@@ -174,7 +177,18 @@ export default function App() {
         </div>
 
         {/* User Footer */}
-        <div className="space-y-3 pt-4 border-t border-purple-500/15">
+        <div className="space-y-2.5 pt-4 border-t border-purple-500/15">
+          {canInstall && (
+            <button
+              type="button"
+              onClick={() => void promptInstall()}
+              className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-purple-200 bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-purple-300" />
+              Instalar App
+            </button>
+          )}
+
           <div className="px-2">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold">
               <span className="inline-flex items-center gap-1 text-emerald-400">
@@ -188,7 +202,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => void handleSignOut()}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-zinc-300 bg-[#0b0a12] hover:bg-rose-500/15 hover:text-rose-300 border border-zinc-800 hover:border-rose-500/30 transition-colors cursor-pointer"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-zinc-300 bg-[#0b0a12] hover:bg-rose-500/15 hover:text-rose-300 border border-zinc-800 hover:border-rose-500/30 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             Cerrar sesión
@@ -197,16 +211,16 @@ export default function App() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
+      <div className="flex-1 lg:pl-64 flex flex-col min-h-screen min-w-0 overflow-x-hidden">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 bg-[#09090b]/85 backdrop-blur-md border-b border-purple-500/15 px-4 sm:px-6 py-3">
-          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+        <header className="sticky top-0 z-30 bg-[#09090b]/90 backdrop-blur-md border-b border-purple-500/15 px-3 sm:px-6 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
             {/* Mobile Brand */}
-            <div className="flex items-center gap-2.5 lg:hidden">
-              <div className="w-8 h-8 rounded-lg bg-purple-600/20 border border-purple-500/40 flex items-center justify-center">
+            <div className="flex items-center gap-2 lg:hidden min-w-0 shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-purple-600/20 border border-purple-500/40 flex items-center justify-center shrink-0">
                 <ShieldCheck className="w-4 h-4 text-purple-400" />
               </div>
-              <span className="text-base font-extrabold tracking-tight text-white">
+              <span className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
                 Kredo<span className="text-purple-400">Vault</span>
               </span>
             </div>
@@ -217,20 +231,32 @@ export default function App() {
             </div>
 
             {/* Right Controls */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              {canInstall && (
+                <button
+                  type="button"
+                  onClick={() => void promptInstall()}
+                  title="Instalar KredoVault"
+                  className="lg:hidden min-h-[44px] px-2.5 rounded-xl bg-purple-600/25 border border-purple-500/45 text-purple-200 hover:bg-purple-600/35 text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden min-[400px]:inline">Instalar</span>
+                </button>
+              )}
+
               <input
                 type="month"
                 aria-label="Seleccionar mes"
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
-                className="vault-input rounded-xl px-2.5 py-1.5 text-xs sm:text-sm"
+                className="vault-input rounded-xl px-2 py-1.5 w-[132px] sm:w-auto"
               />
 
               <button
                 type="button"
                 onClick={() => void refresh()}
                 title="Sincronizar con Supabase"
-                className="p-2 rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-purple-400' : ''}`} />
               </button>
@@ -239,7 +265,7 @@ export default function App() {
                 type="button"
                 onClick={() => void handleSignOut()}
                 title="Cerrar sesión"
-                className="lg:hidden p-2 rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-rose-300 transition-colors cursor-pointer"
+                className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-rose-300 transition-colors shrink-0 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -248,7 +274,7 @@ export default function App() {
         </header>
 
         {/* Main View */}
-        <main className="flex-1 px-4 sm:px-6 py-6 pb-24 lg:pb-10">
+        <main className="flex-1 px-3.5 sm:px-6 py-5 sm:py-6 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
           <div className="max-w-6xl mx-auto space-y-5">
             {error && (
               <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-4 py-3 text-sm text-rose-300">
@@ -331,8 +357,8 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (6 compact responsive items) */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#12101c]/95 backdrop-blur-md border-t border-purple-500/20 px-1 py-1.5">
+      {/* Mobile Bottom Navigation (6 compact responsive items + safe-area) */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#12101c]/95 backdrop-blur-md border-t border-purple-500/20 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]">
         <div className="grid grid-cols-6 gap-0.5 max-w-lg mx-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -342,7 +368,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleNavigate(item.id)}
-                className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl text-[10px] font-medium transition-colors min-w-0 cursor-pointer ${
+                className={`min-h-[48px] flex flex-col items-center justify-center py-1 px-0.5 rounded-xl text-[10px] leading-tight font-medium transition-colors min-w-0 cursor-pointer ${
                   isActive
                     ? 'text-purple-300 bg-purple-600/20'
                     : 'text-zinc-500 hover:text-zinc-300'

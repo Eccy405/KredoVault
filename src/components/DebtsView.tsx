@@ -266,12 +266,13 @@ export function DebtsView({
               <label className="text-xs font-medium text-zinc-300">Día de corte / pago (1-31)</label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={31}
                 required
                 value={dueDay}
                 onChange={(e) => setDueDay(e.target.value)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
             </div>
 
@@ -279,12 +280,13 @@ export function DebtsView({
               <label className="text-xs font-medium text-zinc-300">Total de cuotas</label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={360}
                 required
                 value={totalInstallments}
                 onChange={(e) => setTotalInstallments(e.target.value)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
             </div>
 
@@ -292,11 +294,12 @@ export function DebtsView({
               <label className="text-xs font-medium text-zinc-300">Cuotas ya pagadas</label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={0}
                 max={360}
                 value={paidInstallments}
                 onChange={(e) => setPaidInstallments(e.target.value)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
             </div>
           </div>
