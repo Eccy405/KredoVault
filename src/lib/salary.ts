@@ -1,4 +1,8 @@
-import type { KvSalaryConfig, UpsertKvSalaryConfigInput } from '../types/database';
+import type {
+  KvSalaryConfig,
+  SalaryDeduction,
+  UpsertKvSalaryConfigInput,
+} from '../types/database';
 import { getTodayISO } from './format';
 
 export type SalaryConfigLike = Pick<
@@ -11,7 +15,23 @@ export type SalaryConfigLike = Pick<
   | 'non_working_dates'
   | 'shift_rule'
   | 'auto_register'
+  | 'deductions'
 >;
+
+export interface SalaryDeductionBreakdownItem {
+  deduction: SalaryDeduction;
+  monthlyAmount: number;
+  perPaymentAmount: number;
+}
+
+export interface SalaryNetBreakdown {
+  grossMonthly: number;
+  totalDeductions: number;
+  netMonthly: number;
+  firstPaymentNet: number;
+  secondPaymentNet: number;
+  items: SalaryDeductionBreakdownItem[];
+}
 
 export interface ScheduledSalaryPayment {
   key: string;
@@ -39,7 +59,56 @@ export const DEFAULT_SALARY_CONFIG: UpsertKvSalaryConfigInput = {
   non_working_dates: [],
   shift_rule: 'previous',
   auto_register: true,
+  deductions: [],
 };
+
+export function calculateDeductionMonthlyAmount(
+  grossMonthly: number,
+  deduction: SalaryDeduction
+): number {
+  if (grossMonthly <= 0 || deduction.value <= 0) return 0;
+  if (deduction.type === 'percentage') {
+    return Math.round((grossMonthly * deduction.value) / 100);
+  }
+  return Math.round(deduction.value);
+}
+
+/**
+ * Calcula el desglose completo de nómina: Bruto, Descuentos, Neto Mensual y Neto por periodo/quincena.
+ */
+export function calculateSalaryBreakdown(
+  config: Pick<SalaryConfigLike, 'monthly_amount' | 'payment_frequency' | 'deductions'>
+): SalaryNetBreakdown {
+  const grossMonthly = Math.max(0, Math.round(config.monthly_amount));
+  const list = Array.isArray(config.deductions) ? config.deductions : [];
+  const divisor = config.payment_frequency === 'biweekly' ? 2 : 1;
+
+  const items: SalaryDeductionBreakdownItem[] = list.map((deduction) => {
+    const monthlyAmount = calculateDeductionMonthlyAmount(grossMonthly, deduction);
+    return {
+      deduction,
+      monthlyAmount,
+      perPaymentAmount: Math.round(monthlyAmount / divisor),
+    };
+  });
+
+  const totalDeductions = items.reduce((acc, item) => acc + item.monthlyAmount, 0);
+  const netMonthly = Math.max(0, grossMonthly - totalDeductions);
+
+  const firstPaymentNet =
+    config.payment_frequency === 'biweekly' ? Math.round(netMonthly / 2) : netMonthly;
+  const secondPaymentNet =
+    config.payment_frequency === 'biweekly' ? Math.max(0, netMonthly - firstPaymentNet) : 0;
+
+  return {
+    grossMonthly,
+    totalDeductions,
+    netMonthly,
+    firstPaymentNet,
+    secondPaymentNet,
+    items,
+  };
+}
 
 export function toISODate(date: Date): string {
   const y = date.getFullYear();
@@ -138,13 +207,13 @@ export function calculateMonthlySalaryPayments(
     const actualISO = toISODate(actualDateObj);
     const shifted = nominalISO !== actualISO;
 
-    const firstHalf = Math.round(config.monthly_amount / 2);
+    const breakdown = calculateSalaryBreakdown(config);
     const amount =
       config.payment_frequency === 'biweekly'
         ? idx === 0
-          ? firstHalf
-          : config.monthly_amount - firstHalf
-        : config.monthly_amount;
+          ? breakdown.firstPaymentNet
+          : breakdown.secondPaymentNet
+        : breakdown.netMonthly;
 
     const label =
       config.payment_frequency === 'biweekly'

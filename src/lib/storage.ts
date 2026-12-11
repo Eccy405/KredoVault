@@ -12,9 +12,23 @@ import type {
   NewKvSavingsGoalInput,
   NewKvSubscriptionInput,
   NewKvTransactionInput,
+  SalaryDeduction,
   UpsertKvSalaryConfigInput,
   UpsertKvUserBalancesInput,
 } from '../types/database';
+
+function normalizeDeductions(raw: unknown): SalaryDeduction[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item, idx) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : `ded-${idx}`,
+      name: typeof item.name === 'string' ? item.name : 'Descuento',
+      type: item.type === 'fixed' ? ('fixed' as const) : ('percentage' as const),
+      value: Number.isFinite(Number(item.value)) ? Math.max(0, Number(item.value)) : 0,
+    }))
+    .filter((d) => d.name.trim().length > 0 && d.value > 0);
+}
 
 function requireSupabase() {
   if (!supabase) {
@@ -84,7 +98,7 @@ export async function fetchAllKvData(): Promise<{
     client
       .from('kv_salary_config')
       .select(
-        'id, user_id, monthly_amount, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, updated_at'
+        'id, user_id, monthly_amount, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, deductions, updated_at'
       )
       .eq('user_id', userId)
       .maybeSingle(),
@@ -117,6 +131,7 @@ export async function fetchAllKvData(): Promise<{
           ? rawSalary.non_working_dates.map(String)
           : [],
         auto_register: Boolean(rawSalary.auto_register),
+        deductions: normalizeDeductions(rawSalary.deductions),
       }
     : null;
 
@@ -452,12 +467,13 @@ export async function upsertKvSalaryConfig(
         non_working_dates: input.non_working_dates,
         shift_rule: input.shift_rule,
         auto_register: input.auto_register,
+        deductions: input.deductions ?? [],
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'user_id' }
     )
     .select(
-      'id, user_id, monthly_amount, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, updated_at'
+      'id, user_id, monthly_amount, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, deductions, updated_at'
     )
     .single();
 
@@ -474,6 +490,7 @@ export async function upsertKvSalaryConfig(
       ? data.non_working_dates.map(String)
       : [],
     auto_register: Boolean(data.auto_register),
+    deductions: normalizeDeductions(data.deductions),
   } as KvSalaryConfig;
 }
 

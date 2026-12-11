@@ -6,6 +6,14 @@ export type SubscriptionsSubTab = 'suscripciones' | 'casa';
 export type BillingCycle = 'monthly' | 'yearly' | 'biweekly' | 'payday';
 export type PaymentFrequency = 'biweekly' | 'monthly';
 export type ShiftRule = 'previous' | 'next';
+export type DeductionType = 'percentage' | 'fixed';
+
+export interface SalaryDeduction {
+  id: string;
+  name: string;
+  type: DeductionType;
+  value: number;
+}
 
 export const EXPENSE_CATEGORIES = [
   'Transporte',
@@ -129,6 +137,7 @@ export interface KvSalaryConfig {
   non_working_dates: string[]; // 'YYYY-MM-DD'[]
   shift_rule: ShiftRule;
   auto_register: boolean;
+  deductions: SalaryDeduction[];
   updated_at: string;
 }
 
@@ -141,6 +150,7 @@ export interface UpsertKvSalaryConfigInput {
   non_working_dates: string[];
   shift_rule: ShiftRule;
   auto_register: boolean;
+  deductions: SalaryDeduction[];
 }
 
 /**

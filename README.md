@@ -15,8 +15,8 @@
 - **Ahorros y Metas (`kv_user_balances` + `kv_savings_goals`):**
   - **Fondo de Ahorros General:** ahorro libre acumulado con botones rápidos *Sumar* y *Retirar* (con registro opcional en `kv_transactions`).
   - **Metas Personales:** objetivos libres de cualquier tipo (viajes, emergencias, estudios, tecnología, moto, etc.) con barra de progreso, saldo faltante y abonos rápidos.
-- **Salario y Calendario de Días Hábiles (`kv_salary_config`):**
-  - Salario mensual o quincenal (15 y fin de mes automático 28/29/30/31) con calendario interactivo de festivos/días no hábiles y **auto-registro mensual sin duplicados**.
+- **Salario Neto Real y Calendario de Días Hábiles (`kv_salary_config`):**
+  - Salario bruto mensual o quincenal (15 y fin de mes automático 28/29/30/31) con **descuentos de nómina** (porcentuales como Salud 4 % / Pensión 4 % o montos fijos en COP), cálculo automático del **Salario Neto Real**, calendario interactivo de festivos y **auto-registro mensual sin duplicados**.
 - **Deudas (`kv_debts`), Me Deben (`kv_loans_given`), Aporte a la Casa & Suscripciones (`kv_subscriptions`):**
   - Sub-pestañas en **Deudas** para separar **«Lo que debo»** de **«Me deben»** (préstamos otorgados sin inflar el Saldo Actual), y sub-pestañas en **Mensualidades** para separar el **«Aporte a la Casa»** (gasto fijo obligatorio del hogar) de las **«Suscripciones»** recortables.
 - **Movimientos Rápidos (`kv_transactions`) & Exportación Excel:**

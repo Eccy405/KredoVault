@@ -7,7 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  MinusCircle,
+  Plus,
   Save,
+  Trash2,
 } from 'lucide-react';
 import {
   formatCOP,
@@ -19,6 +22,7 @@ import {
 } from '../lib/format';
 import {
   calculateMonthlySalaryPayments,
+  calculateSalaryBreakdown,
   DEFAULT_SALARY_CONFIG,
   getLastDayOfMonth,
   shiftMonthKey,
@@ -26,9 +30,11 @@ import {
   type ScheduledSalaryPayment,
 } from '../lib/salary';
 import type {
+  DeductionType,
   KvSalaryConfig,
   KvTransaction,
   PaymentFrequency,
+  SalaryDeduction,
   ShiftRule,
   UpsertKvSalaryConfigInput,
 } from '../types/database';
@@ -41,6 +47,20 @@ interface SalaryViewProps {
 }
 
 const WEEKDAY_HEADERS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+
+function createDeductionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `ded-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function parsePercentageInput(raw: string): number {
+  const normalized = raw.replace(',', '.').replace(/[^\d.]/g, '');
+  const parsed = Number.parseFloat(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.min(100, Math.round(parsed * 100) / 100);
+}
 
 export function SalaryView({
   salaryConfig,
@@ -57,6 +77,12 @@ export function SalaryView({
   const [nonWorkingDates, setNonWorkingDates] = useState<string[]>([]);
   const [shiftRule, setShiftRule] = useState<ShiftRule>('previous');
   const [autoRegister, setAutoRegister] = useState(true);
+  const [deductions, setDeductions] = useState<SalaryDeduction[]>([]);
+
+  // Mini formulario para agregar descuento de nómina
+  const [newDedName, setNewDedName] = useState('');
+  const [newDedType, setNewDedType] = useState<DeductionType>('percentage');
+  const [newDedValue, setNewDedValue] = useState('');
 
   const [calendarMonth, setCalendarMonth] = useState(getCurrentMonthKey());
   const [saving, setSaving] = useState(false);
@@ -64,7 +90,6 @@ export function SalaryView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Sync local form state when salaryConfig loads from Supabase
   useEffect(() => {
     const src = salaryConfig ?? DEFAULT_SALARY_CONFIG;
     setMonthlyAmountInput(src.monthly_amount > 0 ? String(Math.round(src.monthly_amount)) : '');
@@ -81,17 +106,18 @@ export function SalaryView({
     setNonWorkingDates(src.non_working_dates ?? []);
     setShiftRule(src.shift_rule);
     setAutoRegister(src.auto_register);
+    setDeductions(src.deductions ?? []);
   }, [salaryConfig]);
 
   const parsedMonthlyAmount = parseCOPInput(monthlyAmountInput);
-  const firstHalfAmount = Math.round(parsedMonthlyAmount / 2);
-  const secondHalfAmount = Math.max(0, parsedMonthlyAmount - firstHalfAmount);
 
-  const buildCurrentPayload = (overrideNonWorking?: string[]): UpsertKvSalaryConfigInput => {
+  const buildCurrentPayload = (overrides?: {
+    nonWorkingDates?: string[];
+    deductions?: SalaryDeduction[];
+  }): UpsertKvSalaryConfigInput => {
     const d1 = Math.min(31, Math.max(1, Number(payDay1) || 15));
     const d2 = Math.min(31, Math.max(1, Number(payDay2) || 31));
-    const payDays =
-      frequency === 'biweekly' ? [d1, d2].sort((a, b) => a - b) : [d1];
+    const payDays = frequency === 'biweekly' ? [d1, d2].sort((a, b) => a - b) : [d1];
 
     return {
       monthly_amount: parsedMonthlyAmount,
@@ -99,9 +125,10 @@ export function SalaryView({
       pay_days: payDays,
       exclude_saturdays: excludeSaturdays,
       exclude_sundays: excludeSundays,
-      non_working_dates: (overrideNonWorking ?? nonWorkingDates).sort(),
+      non_working_dates: (overrides?.nonWorkingDates ?? nonWorkingDates).sort(),
       shift_rule: shiftRule,
       auto_register: autoRegister,
+      deductions: overrides?.deductions ?? deductions,
     };
   };
 
@@ -117,7 +144,26 @@ export function SalaryView({
       nonWorkingDates,
       shiftRule,
       autoRegister,
+      deductions,
     ]
+  );
+
+  const salaryBreakdown = useMemo(
+    () => calculateSalaryBreakdown(draftConfig),
+    [draftConfig]
+  );
+
+  const hasSalud = useMemo(
+    () => deductions.some((d) => d.name.trim().toLowerCase() === 'salud'),
+    [deductions]
+  );
+  const hasPension = useMemo(
+    () =>
+      deductions.some((d) => {
+        const n = d.name.trim().toLowerCase();
+        return n === 'pensión' || n === 'pension';
+      }),
+    [deductions]
   );
 
   const currentMonthKey = getCurrentMonthKey();
@@ -141,11 +187,71 @@ export function SalaryView({
     [transactions]
   );
 
+  const persistDeductionsIfConfigured = async (nextDeductions: SalaryDeduction[]) => {
+    setDeductions(nextDeductions);
+    if (parsedMonthlyAmount > 0 && salaryConfig) {
+      try {
+        await onSaveConfig(buildCurrentPayload({ deductions: nextDeductions }));
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'No se pudieron guardar los descuentos en Supabase.'
+        );
+      }
+    }
+  };
+
+  const handleAddPresetDeduction = async (presetName: string, percentage: number) => {
+    setErrorMsg(null);
+    const next: SalaryDeduction[] = [
+      ...deductions,
+      {
+        id: createDeductionId(),
+        name: presetName,
+        type: 'percentage',
+        value: percentage,
+      },
+    ];
+    await persistDeductionsIfConfigured(next);
+  };
+
+  const handleAddCustomDeduction = async () => {
+    setErrorMsg(null);
+    const trimmedName = newDedName.trim();
+    const numericVal =
+      newDedType === 'percentage'
+        ? parsePercentageInput(newDedValue)
+        : parseCOPInput(newDedValue);
+
+    if (!trimmedName || numericVal <= 0) {
+      setErrorMsg('Ingresa un nombre y un valor mayor a 0 para el descuento.');
+      return;
+    }
+
+    const next: SalaryDeduction[] = [
+      ...deductions,
+      {
+        id: createDeductionId(),
+        name: trimmedName,
+        type: newDedType,
+        value: numericVal,
+      },
+    ];
+    setNewDedName('');
+    setNewDedValue('');
+    await persistDeductionsIfConfigured(next);
+  };
+
+  const handleRemoveDeduction = async (id: string) => {
+    setErrorMsg(null);
+    const next = deductions.filter((d) => d.id !== id);
+    await persistDeductionsIfConfigured(next);
+  };
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     if (parsedMonthlyAmount <= 0) {
-      setErrorMsg('Ingresa un salario mensual mayor a $ 0 COP.');
+      setErrorMsg('Ingresa un salario bruto mensual mayor a $ 0 COP.');
       return;
     }
 
@@ -153,7 +259,7 @@ export function SalaryView({
     try {
       await onSaveConfig(buildCurrentPayload());
       setFeedback(
-        'Configuración de salario guardada en Supabase. Se mantendrá activa automáticamente cada mes.'
+        'Configuración de salario y descuentos guardada en Supabase. Se usará el Salario Neto Real en tus próximos pagos.'
       );
       setTimeout(() => setFeedback(null), 4000);
     } catch (err) {
@@ -174,10 +280,9 @@ export function SalaryView({
 
     setNonWorkingDates(nextDates);
 
-    // Si ya hay un salario configurado, persistimos inmediatamente el festivo en Supabase
     if (parsedMonthlyAmount > 0) {
       try {
-        await onSaveConfig(buildCurrentPayload(nextDates));
+        await onSaveConfig(buildCurrentPayload({ nonWorkingDates: nextDates }));
       } catch (err) {
         setErrorMsg(
           err instanceof Error ? err.message : 'No se pudo actualizar el calendario en Supabase.'
@@ -192,7 +297,7 @@ export function SalaryView({
     try {
       await onRegisterPayment(payment);
       setFeedback(
-        `${payment.description} (${formatCOP(payment.amount)}) registrado en Movimientos.`
+        `${payment.description} (${formatCOP(payment.amount)} neto) registrado en Movimientos.`
       );
       setTimeout(() => setFeedback(null), 4000);
     } catch (err) {
@@ -208,8 +313,8 @@ export function SalaryView({
     const year = Number(yearStr);
     const month = Number(monthStr);
     const totalDays = getLastDayOfMonth(year, month);
-    const firstDayOfWeek = new Date(year, month - 1, 1).getDay(); // 0=Sun..6=Sat
-    const leadingBlanks = (firstDayOfWeek + 6) % 7; // Convert to Mon=0..Sun=6
+    const firstDayOfWeek = new Date(year, month - 1, 1).getDay();
+    const leadingBlanks = (firstDayOfWeek + 6) % 7;
 
     const cells: Array<{
       iso: string | null;
@@ -251,7 +356,7 @@ export function SalaryView({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-purple-400">
-            Ingresos Recurrentes &amp; Días Hábiles
+            Ingresos Recurrentes &amp; Nómina Real
           </p>
           <h2 className="text-2xl font-bold text-white tracking-tight">
             Salario y Calendario de Pagos
@@ -263,6 +368,61 @@ export function SalaryView({
           </span>
         )}
       </div>
+
+      {/* Tarjeta Resumen de Nómina (Bruto vs. Neto) */}
+      {parsedMonthlyAmount > 0 && (
+        <section className="vault-card-glow rounded-2xl p-5 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <p className="text-xs text-zinc-400 uppercase font-semibold">Salario Bruto</p>
+              <p className="text-xl font-bold text-white mt-1 tabular-nums break-words">
+                {formatCOP(salaryBreakdown.grossMonthly)}
+              </p>
+              <p className="text-[11px] text-zinc-500 mt-0.5">Base antes de descuentos</p>
+            </div>
+
+            <div>
+              <p className="text-xs text-zinc-400 uppercase font-semibold">Descuentos Empresa</p>
+              <p
+                className={`text-xl font-bold mt-1 tabular-nums break-words ${
+                  salaryBreakdown.totalDeductions > 0 ? 'text-rose-300' : 'text-zinc-400'
+                }`}
+              >
+                {salaryBreakdown.totalDeductions > 0
+                  ? `-${formatCOP(salaryBreakdown.totalDeductions)}`
+                  : formatCOP(0)}
+              </p>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                {deductions.length === 0
+                  ? 'Sin descuentos configurados'
+                  : `${deductions.length} ${deductions.length === 1 ? 'descuento activo' : 'descuentos activos'}`}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs text-emerald-300 uppercase font-semibold">
+                Salario Neto Real (a tu cuenta)
+              </p>
+              <p className="text-2xl font-extrabold text-emerald-400 mt-1 tabular-nums break-words">
+                {formatCOP(salaryBreakdown.netMonthly)}{' '}
+                <span className="text-xs font-medium text-emerald-300/80">/ mes</span>
+              </p>
+              {frequency === 'biweekly' && (
+                <p className="text-xs text-purple-200 mt-1 tabular-nums">
+                  Quincena 1:{' '}
+                  <strong className="text-white">
+                    {formatCOP(salaryBreakdown.firstPaymentNet, false)}
+                  </strong>{' '}
+                  · Quincena 2:{' '}
+                  <strong className="text-white">
+                    {formatCOP(salaryBreakdown.secondPaymentNet, false)}
+                  </strong>
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {feedback && (
         <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-4 py-3 text-sm text-emerald-300 flex items-center gap-2">
@@ -286,9 +446,11 @@ export function SalaryView({
             <h3 className="text-base font-semibold text-white">Configuración del Salario</h3>
           </div>
 
-          {/* Monto mensual */}
+          {/* Monto bruto mensual */}
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-zinc-300">Salario Mensual (COP) *</label>
+            <label className="text-xs font-medium text-zinc-300">
+              Salario Bruto Mensual (COP) *
+            </label>
             <input
               type="text"
               inputMode="numeric"
@@ -299,17 +461,12 @@ export function SalaryView({
               className="vault-input w-full rounded-xl px-3.5 py-2.5 text-base font-semibold"
             />
             {parsedMonthlyAmount > 0 && (
-              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                <span className="text-purple-300 font-semibold">
-                  Total: {formatCOP(parsedMonthlyAmount)} / mes
-                </span>
-                {frequency === 'biweekly' && (
-                  <span className="px-2.5 py-0.5 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-200">
-                    Quincena 1: {formatCOP(firstHalfAmount, false)} · Quincena 2:{' '}
-                    {formatCOP(secondHalfAmount, false)} (50% / 50%)
-                  </span>
-                )}
-              </div>
+              <p className="text-xs text-purple-300 tabular-nums">
+                Bruto: {formatCOP(parsedMonthlyAmount)} → Neto real:{' '}
+                <strong className="text-emerald-400">
+                  {formatCOP(salaryBreakdown.netMonthly)}
+                </strong>
+              </p>
             )}
           </div>
 
@@ -329,7 +486,7 @@ export function SalaryView({
                     setPayDay1('30');
                   }
                 }}
-                className="vault-input w-full rounded-xl px-3 py-2.5 text-sm"
+                className="vault-input w-full rounded-xl px-3 py-2.5"
               >
                 <option value="biweekly">Quincenal (15 y fin de mes)</option>
                 <option value="monthly">Mensual</option>
@@ -371,6 +528,126 @@ export function SalaryView({
             )}
           </div>
 
+          {/* Descuentos de nómina (Empresa) */}
+          <div className="rounded-xl bg-[#0b0a12] border border-purple-500/20 p-4 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <MinusCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                <p className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                  Descuentos de nómina (Empresa)
+                </p>
+              </div>
+
+              {/* Botones rápidos 1 clic Colombia */}
+              {(!hasSalud || !hasPension) && (
+                <div className="flex flex-wrap gap-1.5">
+                  {!hasSalud && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAddPresetDeduction('Salud', 4)}
+                      className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-200 transition-colors cursor-pointer"
+                    >
+                      + Salud (4 %)
+                    </button>
+                  )}
+                  {!hasPension && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAddPresetDeduction('Pensión', 4)}
+                      className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-200 transition-colors cursor-pointer"
+                    >
+                      + Pensión (4 %)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Lista de descuentos configurados */}
+            {salaryBreakdown.items.length > 0 ? (
+              <div className="space-y-2">
+                {salaryBreakdown.items.map(({ deduction, monthlyAmount, perPaymentAmount }) => (
+                  <div
+                    key={deduction.id}
+                    className="rounded-xl bg-[#12101c] border border-zinc-800/90 px-3 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-white truncate">
+                        {deduction.name}{' '}
+                        <span className="text-xs font-normal text-zinc-400">
+                          ·{' '}
+                          {deduction.type === 'percentage'
+                            ? `${deduction.value} %`
+                            : 'Monto fijo'}
+                        </span>
+                      </p>
+                      <p className="text-xs text-rose-300 tabular-nums mt-0.5">
+                        -{formatCOP(monthlyAmount)} / mes
+                        {frequency === 'biweekly' && (
+                          <span className="text-zinc-400">
+                            {' '}
+                            (-{formatCOP(perPaymentAmount, false)} / quincena)
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveDeduction(deduction.id)}
+                      title={`Eliminar ${deduction.name}`}
+                      className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500">
+                Agrega Salud, Pensión, Fondo de empleados o libranzas para calcular tu salario neto
+                real.
+              </p>
+            )}
+
+            {/* Formulario compacto para agregar descuento */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
+              <input
+                type="text"
+                value={newDedName}
+                onChange={(e) => setNewDedName(e.target.value)}
+                placeholder="Ej. Fondo empleados, Libranza"
+                className="vault-input sm:col-span-5 rounded-xl px-3 py-2"
+              />
+              <select
+                value={newDedType}
+                onChange={(e) => {
+                  setNewDedType(e.target.value as DeductionType);
+                  setNewDedValue('');
+                }}
+                className="vault-input sm:col-span-3 rounded-xl px-2.5 py-2"
+              >
+                <option value="percentage">Porcentaje (%)</option>
+                <option value="fixed">Fijo (COP/mes)</option>
+              </select>
+              <input
+                type="text"
+                inputMode={newDedType === 'percentage' ? 'decimal' : 'numeric'}
+                value={newDedValue}
+                onChange={(e) => setNewDedValue(e.target.value)}
+                placeholder={newDedType === 'percentage' ? 'Ej. 4' : 'Ej. 80000'}
+                className="vault-input sm:col-span-2 rounded-xl px-3 py-2"
+              />
+              <button
+                type="button"
+                onClick={() => void handleAddCustomDeduction()}
+                className="sm:col-span-2 min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/45 text-purple-100 inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Agregar
+              </button>
+            </div>
+          </div>
+
           {/* Reglas de días hábiles */}
           <div className="rounded-xl bg-[#0b0a12] border border-purple-500/15 p-4 space-y-3">
             <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
@@ -405,7 +682,7 @@ export function SalaryView({
                 <select
                   value={shiftRule}
                   onChange={(e) => setShiftRule(e.target.value as ShiftRule)}
-                  className="vault-input w-full rounded-xl px-3 py-2 text-sm"
+                  className="vault-input w-full rounded-xl px-3 py-2"
                 >
                   <option value="previous">Día hábil anterior</option>
                   <option value="next">Día hábil siguiente</option>
@@ -426,12 +703,12 @@ export function SalaryView({
 
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <p className="text-[11px] text-zinc-500">
-              Modificar tu salario no altera los ingresos históricos ya registrados.
+              Editar tu salario o descuentos no altera ingresos históricos ya guardados.
             </p>
             <button
               type="submit"
               disabled={saving}
-              className="neon-button px-5 py-2.5 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-2 disabled:opacity-50"
+              className="neon-button px-5 py-2.5 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               <Save className="w-4 h-4" />
               {saving ? 'Guardando...' : 'Guardar Configuración'}
@@ -439,14 +716,14 @@ export function SalaryView({
           </div>
         </form>
 
-        {/* Pagos programados del mes actual */}
+        {/* Pagos netos programados del mes actual */}
         <section className="lg:col-span-5 vault-card rounded-2xl p-5 flex flex-col justify-between gap-4">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-purple-400" />
                 <h3 className="text-base font-semibold text-white">
-                  Pagos de {formatMonthLabel(currentMonthKey)}
+                  Pagos Netos de {formatMonthLabel(currentMonthKey)}
                 </h3>
               </div>
               <span className="text-xs text-zinc-400">
@@ -457,7 +734,7 @@ export function SalaryView({
             {currentMonthPayments.length === 0 ? (
               <div className="py-10 text-center text-sm text-zinc-500">
                 Ingresa tu salario mensual y guarda la configuración para calcular tus fechas exactas
-                de pago.
+                de pago neto.
               </div>
             ) : (
               <div className="space-y-3">
@@ -500,8 +777,9 @@ export function SalaryView({
                         )}
                       </div>
 
-                      <p className="text-lg font-extrabold text-emerald-400">
-                        {formatCOP(payment.amount)}
+                      <p className="text-lg font-extrabold text-emerald-400 tabular-nums">
+                        {formatCOP(payment.amount)}{' '}
+                        <span className="text-[11px] font-medium text-zinc-400">neto</span>
                       </p>
 
                       {payment.shiftNotice && (
@@ -515,7 +793,7 @@ export function SalaryView({
                           type="button"
                           disabled={registeringKey === payment.key}
                           onClick={() => void handleManualRegister(payment)}
-                          className="w-full py-2 rounded-xl text-xs font-semibold border border-purple-500/40 bg-purple-600/20 hover:bg-purple-600/35 text-purple-100 transition-colors disabled:opacity-45"
+                          className="min-h-[44px] w-full py-2 rounded-xl text-xs font-semibold border border-purple-500/40 bg-purple-600/20 hover:bg-purple-600/35 text-purple-100 transition-colors disabled:opacity-45 cursor-pointer"
                         >
                           {registeringKey === payment.key
                             ? 'Registrando...'
@@ -530,8 +808,9 @@ export function SalaryView({
           </div>
 
           <p className="text-[11px] text-zinc-500">
-            Al registrarse, el ingreso se guarda en <code className="text-zinc-300">kv_transactions</code>{' '}
-            con categoría <strong className="text-zinc-300">Salario</strong> sin duplicados.
+            Al registrarse, se guarda el <strong className="text-zinc-300">Salario Neto Real</strong>{' '}
+            en <code className="text-zinc-300">kv_transactions</code> bajo categoría{' '}
+            <strong className="text-zinc-300">Salario</strong> sin duplicados.
           </p>
         </section>
       </div>
@@ -603,7 +882,7 @@ export function SalaryView({
 
           {calendarCells.map((cell, idx) => {
             if (!cell.iso || cell.dayNumber === null) {
-              return <div key={`blank-${idx}`} className="h-14 sm:h-16 rounded-xl bg-transparent" />;
+              return <div key={`blank-${idx}`} className="min-h-[48px] sm:h-16 rounded-xl bg-transparent" />;
             }
 
             const isManualHoliday = nonWorkingDates.includes(cell.iso);
@@ -634,7 +913,7 @@ export function SalaryView({
                 onClick={() => void handleToggleNonWorkingDate(cell.iso!)}
                 title={
                   payment
-                    ? `${payment.label}: ${formatCOP(payment.amount)}`
+                    ? `${payment.label}: ${formatCOP(payment.amount)} neto`
                     : isManualHoliday
                       ? 'Festivo marcado (clic para quitar)'
                       : 'Clic para marcar como festivo / día no hábil'
