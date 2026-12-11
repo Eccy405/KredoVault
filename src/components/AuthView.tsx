@@ -71,7 +71,7 @@ export function AuthView() {
             Kredo<span className="text-purple-400">Vault</span>
           </h1>
           <p className="text-sm text-zinc-400">
-            Control de Gastos, Deudas &amp; Meta Hardware en COP
+            Control de Gastos, Deudas, Ahorros &amp; Metas en COP
           </p>
         </div>
 

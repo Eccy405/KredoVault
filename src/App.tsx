@@ -4,19 +4,19 @@ import {
   ArrowLeftRight,
   Banknote,
   CalendarSync,
-  Cpu,
   CreditCard,
   Download,
   LayoutDashboard,
   LogOut,
+  PiggyBank,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import { AuthView } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
 import { DebtsView } from './components/DebtsView';
-import { HardwareVaultView } from './components/HardwareVaultView';
 import { SalaryView } from './components/SalaryView';
+import { SavingsAndGoalsView } from './components/SavingsAndGoalsView';
 import { SubscriptionsView } from './components/SubscriptionsView';
 import { TransactionsView } from './components/TransactionsView';
 import { useKredoData } from './hooks/useKredoData';
@@ -36,7 +36,7 @@ const NAV_ITEMS: Array<{
   { id: 'subscriptions', label: 'Mensualidades', shortLabel: 'Mensual', icon: CalendarSync },
   { id: 'salary', label: 'Salario', shortLabel: 'Salario', icon: Banknote },
   { id: 'transactions', label: 'Movimientos', shortLabel: 'Movim.', icon: ArrowLeftRight },
-  { id: 'hardware', label: 'Alcancía Hardware', shortLabel: 'PC', icon: Cpu },
+  { id: 'savings', label: 'Ahorros y Metas', shortLabel: 'Ahorros', icon: PiggyBank },
 ];
 
 export default function App() {
@@ -93,6 +93,8 @@ export default function App() {
     loading,
     error,
     refresh,
+    updateInitialBalance,
+    adjustGeneralSavings,
     addTransaction,
     removeTransaction,
     addDebt,
@@ -148,7 +150,7 @@ export default function App() {
               <h1 className="text-lg font-extrabold tracking-tight text-white leading-none">
                 Kredo<span className="text-purple-400">Vault</span>
               </h1>
-              <p className="text-[11px] text-zinc-400 mt-0.5">Finanzas &amp; Hardware COP</p>
+              <p className="text-[11px] text-zinc-400 mt-0.5">Finanzas &amp; Metas COP</p>
             </div>
           </div>
 
@@ -291,6 +293,7 @@ export default function App() {
                 savingsGoals={savingsGoals}
                 salaryConfig={salaryConfig}
                 onNavigate={handleNavigate}
+                onUpdateInitialBalance={updateInitialBalance}
                 onQuickPayDebt={async (debt) => {
                   await payDebtInstallment(debt);
                 }}
@@ -345,11 +348,13 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'hardware' && (
-              <HardwareVaultView
+            {activeTab === 'savings' && (
+              <SavingsAndGoalsView
+                savingsBalance={metrics.savingsBalance}
                 goals={savingsGoals}
+                onAdjustGeneralSavings={adjustGeneralSavings}
                 onAddGoal={addSavingsGoal}
-                onContribute={contributeToGoal}
+                onContributeGoal={contributeToGoal}
                 onDeleteGoal={removeSavingsGoal}
               />
             )}

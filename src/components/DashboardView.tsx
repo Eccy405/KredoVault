@@ -1,13 +1,16 @@
-import type { KeyboardEvent } from 'react';
+import { useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
+  AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
   Banknote,
   CalendarClock,
   CalendarSync,
   CheckCircle2,
-  Cpu,
+  Clock,
   CreditCard,
+  PiggyBank,
+  SlidersHorizontal,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
@@ -16,6 +19,7 @@ import {
   formatMonthLabel,
   formatShortDate,
   getDaysUntilBillingDay,
+  parseCOPInput,
 } from '../lib/format';
 import { getNextUpcomingSalaryPayment } from '../lib/salary';
 import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
@@ -38,9 +42,32 @@ interface DashboardViewProps {
   savingsGoals: KvSavingsGoal[];
   salaryConfig: KvSalaryConfig | null;
   onNavigate: (tab: ActiveTab, filter?: TransactionFilterOptions) => void;
+  onUpdateInitialBalance: (newInitialBalance: number) => Promise<unknown>;
   onQuickPayDebt: (debt: KvDebt) => Promise<void>;
   onQuickPaySubscription: (sub: KvSubscription) => Promise<void>;
 }
+
+type ClosestPaymentCandidate =
+  | {
+      kind: 'subscription';
+      id: string;
+      name: string;
+      subtitle: string;
+      amount: number;
+      dayOfMonth: number;
+      daysUntil: number;
+      subscription: KvSubscription;
+    }
+  | {
+      kind: 'debt';
+      id: string;
+      name: string;
+      subtitle: string;
+      amount: number;
+      dayOfMonth: number;
+      daysUntil: number;
+      debt: KvDebt;
+    };
 
 function handleCardKeyDown(e: KeyboardEvent, action: () => void) {
   if (e.key === 'Enter' || e.key === ' ') {
@@ -57,39 +84,157 @@ export function DashboardView({
   savingsGoals,
   salaryConfig,
   onNavigate,
+  onUpdateInitialBalance,
   onQuickPayDebt,
   onQuickPaySubscription,
 }: DashboardViewProps) {
-  const paidDebtIdsThisMonth = new Set(
-    transactions
-      .filter((tx) => tx.date.startsWith(metrics.monthKey) && tx.debt_id)
-      .map((tx) => tx.debt_id as string)
+  const [editingBalance, setEditingBalance] = useState(false);
+  const [initialBalanceInput, setInitialBalanceInput] = useState('');
+  const [savingBalance, setSavingBalance] = useState(false);
+  const [payingClosest, setPayingClosest] = useState(false);
+
+  const paidDebtIdsThisMonth = useMemo(
+    () =>
+      new Set(
+        transactions
+          .filter((tx) => tx.date.startsWith(metrics.monthKey) && tx.debt_id)
+          .map((tx) => tx.debt_id as string)
+      ),
+    [transactions, metrics.monthKey]
   );
 
-  const paidSubDescsThisMonth = new Set(
-    transactions
-      .filter((tx) => tx.type === 'expense' && tx.date.startsWith(metrics.monthKey))
-      .map((tx) => (tx.description ?? '').trim().toLowerCase())
+  const paidSubDescsThisMonth = useMemo(
+    () =>
+      new Set(
+        transactions
+          .filter((tx) => tx.type === 'expense' && tx.date.startsWith(metrics.monthKey))
+          .map((tx) => (tx.description ?? '').trim().toLowerCase())
+      ),
+    [transactions, metrics.monthKey]
   );
 
-  const activeDebts = debts.filter((d) => d.status === 'active' && d.remaining_amount > 0);
-  const activeSubscriptions = subscriptions.filter((s) => s.is_active);
+  const activeDebts = useMemo(
+    () => debts.filter((d) => d.status === 'active' && d.remaining_amount > 0),
+    [debts]
+  );
+  const activeSubscriptions = useMemo(
+    () => subscriptions.filter((s) => s.is_active),
+    [subscriptions]
+  );
+
+  // Compromiso pendiente más cercano a vencer (Mensualidades + Deudas activas no pagadas este mes)
+  const closestPayment: ClosestPaymentCandidate | null = useMemo(() => {
+    const candidates: ClosestPaymentCandidate[] = [];
+
+    for (const sub of activeSubscriptions) {
+      const isPaid = paidSubDescsThisMonth.has(
+        getSubscriptionPaymentDescription(sub.name).toLowerCase()
+      );
+      if (isPaid) continue;
+      candidates.push({
+        kind: 'subscription',
+        id: sub.id,
+        name: sub.name,
+        subtitle: sub.category,
+        amount: sub.monthly_amount,
+        dayOfMonth: sub.billing_day,
+        daysUntil: getDaysUntilBillingDay(sub.billing_day),
+        subscription: sub,
+      });
+    }
+
+    for (const debt of activeDebts) {
+      if (paidDebtIdsThisMonth.has(debt.id)) continue;
+      const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
+      if (dueAmount <= 0) continue;
+      candidates.push({
+        kind: 'debt',
+        id: debt.id,
+        name: debt.name,
+        subtitle: debt.creditor,
+        amount: dueAmount,
+        dayOfMonth: debt.due_day,
+        daysUntil: getDaysUntilBillingDay(debt.due_day),
+        debt,
+      });
+    }
+
+    if (candidates.length === 0) return null;
+
+    candidates.sort((a, b) => {
+      if (a.daysUntil !== b.daysUntil) return a.daysUntil - b.daysUntil;
+      return b.amount - a.amount;
+    });
+
+    return candidates[0];
+  }, [activeSubscriptions, activeDebts, paidSubDescsThisMonth, paidDebtIdsThisMonth]);
+
   const nextSalary = getNextUpcomingSalaryPayment(salaryConfig);
 
-  const totalHardwareTarget = savingsGoals.reduce((acc, g) => acc + g.target_amount, 0);
-  const totalHardwareSaved = savingsGoals.reduce((acc, g) => acc + g.current_amount, 0);
-  const hardwareProgress =
-    totalHardwareTarget > 0
-      ? Math.min(100, Math.round((totalHardwareSaved / totalHardwareTarget) * 100))
+  const totalGoalsTarget = savingsGoals.reduce((acc, g) => acc + g.target_amount, 0);
+  const totalGoalsSaved = savingsGoals.reduce((acc, g) => acc + g.current_amount, 0);
+  const goalsProgress =
+    totalGoalsTarget > 0
+      ? Math.min(100, Math.round((totalGoalsSaved / totalGoalsTarget) * 100))
       : 0;
 
-  const isFreePositive = metrics.realFreeBalance >= 0;
+  const isCurrentPositive = metrics.currentBalance >= 0;
+  const isProjectedPositive = metrics.projectedAfterCommitments >= 0;
 
   const interactiveCardClass =
     'cursor-pointer transition-colors hover:border-purple-500/60 focus:outline-none focus:ring-2 focus:ring-purple-500/50';
 
+  const openBalanceEditor = () => {
+    setInitialBalanceInput(
+      metrics.initialBalance !== 0 ? String(Math.round(metrics.initialBalance)) : ''
+    );
+    setEditingBalance(true);
+  };
+
+  const handleSaveInitialBalance = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = initialBalanceInput.trim();
+    const isNeg = cleaned.startsWith('-');
+    const numeric = parseCOPInput(cleaned);
+    const signedValue = isNeg ? -numeric : numeric;
+
+    setSavingBalance(true);
+    try {
+      await onUpdateInitialBalance(signedValue);
+      setEditingBalance(false);
+    } finally {
+      setSavingBalance(false);
+    }
+  };
+
+  const handlePayClosest = async () => {
+    if (!closestPayment) return;
+    setPayingClosest(true);
+    try {
+      if (closestPayment.kind === 'subscription') {
+        await onQuickPaySubscription(closestPayment.subscription);
+      } else {
+        await onQuickPayDebt(closestPayment.debt);
+      }
+    } finally {
+      setPayingClosest(false);
+    }
+  };
+
+  const canCoverClosest = closestPayment
+    ? metrics.currentBalance >= closestPayment.amount
+    : true;
+
+  const closestTimingLabel = closestPayment
+    ? closestPayment.daysUntil === 0
+      ? `Hoy · Día ${closestPayment.dayOfMonth}`
+      : closestPayment.daysUntil === 1
+        ? `Mañana · Día ${closestPayment.dayOfMonth}`
+        : `En ${closestPayment.daysUntil} días · Día ${closestPayment.dayOfMonth}`
+    : '';
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
@@ -109,67 +254,233 @@ export function DashboardView({
         </button>
       </div>
 
-      {/* Hero KPI: Saldo Real Libre */}
+      {/* Hero KPI: Saldo Actual (Dinero disponible hoy) */}
       <div
         role="button"
         tabIndex={0}
-        onClick={() => onNavigate('transactions', { type: 'all', category: 'all' })}
-        onKeyDown={(e) =>
-          handleCardKeyDown(e, () => onNavigate('transactions', { type: 'all', category: 'all' }))
-        }
-        className={`rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 ${interactiveCardClass} ${
-          isFreePositive
+        onClick={() => {
+          if (!editingBalance) {
+            onNavigate('transactions', { type: 'all', category: 'all' });
+          }
+        }}
+        onKeyDown={(e) => {
+          if (!editingBalance) {
+            handleCardKeyDown(e, () =>
+              onNavigate('transactions', { type: 'all', category: 'all' })
+            );
+          }
+        }}
+        className={`rounded-2xl p-5 sm:p-6 space-y-4 ${interactiveCardClass} ${
+          isCurrentPositive
             ? 'vault-card-glow hover:border-purple-400/75'
             : 'bg-rose-950/30 border border-rose-500/40 shadow-[0_0_24px_-10px_rgba(244,63,94,0.45)] hover:border-rose-400/75'
         }`}
       >
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-purple-600/25 border border-purple-400/30 flex items-center justify-center">
-              <Wallet className="w-4 h-4 text-purple-300" />
+        <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="w-8 h-8 rounded-xl bg-purple-600/25 border border-purple-400/30 flex items-center justify-center">
+                <Wallet className="w-4 h-4 text-purple-300" />
+              </div>
+              <span className="text-xs font-semibold uppercase tracking-wider text-purple-200">
+                Saldo Actual (Disponible Hoy)
+              </span>
             </div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-purple-200">
-              Saldo Real Libre Disponible
-            </span>
+
+            <p
+              className={`text-2xl sm:text-3xl md:text-4xl font-extrabold tracking-tight tabular-nums break-words ${
+                isCurrentPositive ? 'text-white' : 'text-rose-300'
+              }`}
+            >
+              {formatCOP(metrics.currentBalance)}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400 pt-0.5">
+              <span>
+                Saldo base:{' '}
+                <strong className="text-zinc-200">{formatCOP(metrics.initialBalance, false)}</strong>
+              </span>
+              <span>·</span>
+              <span>
+                Proyectado tras compromisos pendientes:{' '}
+                <strong className={isProjectedPositive ? 'text-emerald-400' : 'text-rose-300'}>
+                  {formatCOP(metrics.projectedAfterCommitments)}
+                </strong>
+              </span>
+            </div>
           </div>
-          <p
-            className={`text-2xl sm:text-3xl md:text-4xl font-extrabold tracking-tight tabular-nums break-words ${
-              isFreePositive ? 'text-white' : 'text-rose-300'
-            }`}
-          >
-            {formatCOP(metrics.realFreeBalance)}
-          </p>
-          <p className="text-xs text-zinc-400">
-            Ingresos ({formatCOP(metrics.monthlyIncome, false)}) − Variables (
-            {formatCOP(metrics.variableExpenses, false)}) − Deudas (
-            {formatCOP(metrics.fixedDebtCommitment, false)}) − Mensualidades (
-            {formatCOP(metrics.activeSubscriptionsCommitment, false)})
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (editingBalance) setEditingBalance(false);
+                else openBalanceEditor();
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/45 text-purple-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Ajustar saldo base
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onNavigate('debts');
+              }}
+              className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-purple-500/35 hover:border-purple-400 hover:bg-purple-600/20 text-zinc-200 transition-colors cursor-pointer"
+            >
+              Deudas: {formatCOP(metrics.fixedDebtCommitment, false)}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onNavigate('subscriptions');
+              }}
+              className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/35 hover:border-fuchsia-400 hover:bg-fuchsia-600/20 text-zinc-200 transition-colors cursor-pointer"
+            >
+              Mensualidades: {formatCOP(metrics.activeSubscriptionsCommitment, false)}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onNavigate('debts');
-            }}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-purple-500/35 hover:border-purple-400 hover:bg-purple-600/20 text-zinc-200 transition-colors cursor-pointer"
+        {/* Inline Initial Balance Editor */}
+        {editingBalance && (
+          <form
+            onSubmit={handleSaveInitialBalance}
+            onClick={(e) => e.stopPropagation()}
+            className="rounded-xl bg-[#0b0a12]/95 border border-purple-500/35 p-4 space-y-3"
           >
-            Deudas: {formatCOP(metrics.fixedDebtCommitment, false)}
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onNavigate('subscriptions');
-            }}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/35 hover:border-fuchsia-400 hover:bg-fuchsia-600/20 text-zinc-200 transition-colors cursor-pointer"
-          >
-            Mensualidades: {formatCOP(metrics.activeSubscriptionsCommitment, false)}
-          </button>
-        </div>
+            <div>
+              <p className="text-xs font-semibold text-purple-200">
+                Configurar Saldo Base / Inicial (COP)
+              </p>
+              <p className="text-[11px] text-zinc-400 mt-0.5">
+                Registra el dinero que ya traes de quincenas o meses anteriores sin crear ingresos
+                falsos. Tu Saldo Actual sumará automáticamente tus ingresos y restará tus gastos.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="flex-1">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoFocus
+                  value={initialBalanceInput}
+                  onChange={(e) => setInitialBalanceInput(e.target.value)}
+                  placeholder="Ej. 450000"
+                  className="vault-input w-full rounded-xl px-3.5 py-2"
+                />
+                {initialBalanceInput && (
+                  <p className="text-[11px] text-purple-300 mt-1">
+                    {formatCOP(
+                      initialBalanceInput.trim().startsWith('-')
+                        ? -parseCOPInput(initialBalanceInput)
+                        : parseCOPInput(initialBalanceInput)
+                    )}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 self-end sm:self-start">
+                <button
+                  type="button"
+                  onClick={() => setEditingBalance(false)}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingBalance}
+                  className="neon-button px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {savingBalance ? 'Guardando...' : 'Guardar saldo'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
       </div>
+
+      {/* Priority Block: Próximo Pago Más Cercano */}
+      {closestPayment ? (
+        <section
+          role="button"
+          tabIndex={0}
+          onClick={() =>
+            onNavigate(closestPayment.kind === 'subscription' ? 'subscriptions' : 'debts')
+          }
+          onKeyDown={(e) =>
+            handleCardKeyDown(e, () =>
+              onNavigate(closestPayment.kind === 'subscription' ? 'subscriptions' : 'debts')
+            )
+          }
+          className={`vault-card rounded-2xl p-4 sm:p-5 border-amber-500/30 flex flex-col md:flex-row md:items-center justify-between gap-4 ${interactiveCardClass}`}
+        >
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center shrink-0">
+              <Clock className="w-5 h-5 text-amber-300" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                  Próximo Pago Más Cercano
+                </span>
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-200">
+                  {closestPayment.kind === 'subscription' ? 'Mensualidad' : 'Cuota de Deuda'}
+                </span>
+              </div>
+
+              <p className="text-base font-bold text-white truncate">
+                {closestPayment.name}{' '}
+                <span className="text-xs font-normal text-zinc-400">
+                  · {closestPayment.subtitle}
+                </span>
+              </p>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <span className="font-bold text-purple-300 tabular-nums">
+                  {formatCOP(closestPayment.amount)}
+                </span>
+                <span className="text-amber-300 font-semibold">{closestTimingLabel}</span>
+                {canCoverClosest ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Tu Saldo Actual lo cubre
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-rose-300 font-medium">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Faltan {formatCOP(closestPayment.amount - metrics.currentBalance, false)} en
+                    Saldo Actual
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={payingClosest}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handlePayClosest();
+            }}
+            className="neon-button self-start md:self-center px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white shrink-0 disabled:opacity-50 cursor-pointer"
+          >
+            {payingClosest ? 'Registrando...' : 'Pagar ahora'}
+          </button>
+        </section>
+      ) : (
+        <div className="vault-card rounded-2xl p-4 flex items-center gap-3 text-xs sm:text-sm text-emerald-300">
+          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+          <span>¡Al día! No tienes mensualidades ni cuotas de deudas pendientes en este mes.</span>
+        </div>
+      )}
 
       {/* Next Salary Payday Indicator */}
       <div
@@ -190,10 +501,7 @@ export function DashboardView({
             {nextSalary ? (
               <p className="text-sm font-semibold text-white mt-0.5">
                 {nextSalary.payment.label}:{' '}
-                <span className="text-emerald-400">
-                  {formatCOP(nextSalary.payment.amount)}
-                </span>{' '}
-                ·{' '}
+                <span className="text-emerald-400">{formatCOP(nextSalary.payment.amount)}</span> ·{' '}
                 <span className="text-purple-300">
                   {formatShortDate(nextSalary.payment.actualDate)}
                 </span>{' '}
@@ -273,9 +581,7 @@ export function DashboardView({
             <p className="text-xl sm:text-2xl font-bold text-white tracking-tight tabular-nums break-words">
               {formatCOP(metrics.variableExpenses)}
             </p>
-            <p className="text-xs text-zinc-500 mt-1">
-              Día a día (incluye {formatCOP(metrics.hardwareSavedThisMonth, false)} ahorro PC)
-            </p>
+            <p className="text-xs text-zinc-500 mt-1">Día a día y gastos registrados</p>
           </div>
         </div>
 
@@ -522,7 +828,7 @@ export function DashboardView({
               >
                 <div className="flex items-center justify-between text-sm">
                   <span className="font-medium text-zinc-200">{item.category}</span>
-                  <span className="text-zinc-300 font-semibold">
+                  <span className="text-zinc-300 font-semibold tabular-nums">
                     {formatCOP(item.total)}{' '}
                     <span className="text-xs font-normal text-zinc-500">({item.percentage}%)</span>
                   </span>
@@ -539,37 +845,44 @@ export function DashboardView({
         )}
       </section>
 
-      {/* Hardware Vault Summary Banner */}
+      {/* Ahorros y Metas Summary Banner */}
       <section
         role="button"
         tabIndex={0}
-        onClick={() => onNavigate('hardware')}
-        onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('hardware'))}
+        onClick={() => onNavigate('savings')}
+        onKeyDown={(e) => handleCardKeyDown(e, () => onNavigate('savings'))}
         className={`vault-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${interactiveCardClass}`}
       >
         <div className="flex items-start gap-3.5">
           <div className="w-11 h-11 rounded-xl bg-purple-600/20 border border-purple-500/35 flex items-center justify-center shrink-0">
-            <Cpu className="w-5 h-5 text-purple-400" />
+            <PiggyBank className="w-5 h-5 text-purple-400" />
           </div>
           <div className="space-y-1">
-            <h3 className="text-base font-semibold text-white">Alcancía Hardware PC</h3>
-            <p className="text-xs text-zinc-400">
-              {savingsGoals.length === 0
-                ? 'Crea tu primera meta de componente para rastrear tu upgrade.'
-                : `Acumulado ${formatCOP(totalHardwareSaved)} de ${formatCOP(totalHardwareTarget)} · Te faltan ${formatCOP(Math.max(0, totalHardwareTarget - totalHardwareSaved))}`}
+            <h3 className="text-base font-semibold text-white">Ahorros y Metas</h3>
+            <p className="text-xs text-zinc-300">
+              Ahorro General:{' '}
+              <strong className="text-emerald-400">{formatCOP(metrics.savingsBalance)}</strong>
+              {savingsGoals.length > 0 && (
+                <>
+                  {' '}
+                  · Metas ({savingsGoals.length}):{' '}
+                  <strong className="text-purple-300">{formatCOP(totalGoalsSaved, false)}</strong> /{' '}
+                  {formatCOP(totalGoalsTarget, false)}
+                </>
+              )}
             </p>
             {savingsGoals.length > 0 && (
               <div className="w-full sm:w-72 h-2 rounded-full bg-zinc-900 overflow-hidden mt-2">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-purple-600 via-purple-400 to-fuchsia-400"
-                  style={{ width: `${hardwareProgress}%` }}
+                  style={{ width: `${goalsProgress}%` }}
                 />
               </div>
             )}
           </div>
         </div>
         <span className="px-4 py-2 rounded-xl text-xs font-semibold border border-purple-500/35 bg-purple-500/10 text-purple-200 self-start sm:self-center shrink-0">
-          Ir a Alcancía ({hardwareProgress}%) →
+          Ver Ahorros y Metas →
         </span>
       </section>
     </div>

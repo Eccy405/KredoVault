@@ -11,7 +11,7 @@ export const EXPENSE_CATEGORIES = [
   'Hogar',
   'Deudas',
   'Ocio',
-  'Ahorro Hardware',
+  'Ahorro / Metas',
 ] as const;
 
 export const INCOME_CATEGORIES = [
@@ -140,6 +140,22 @@ export interface UpsertKvSalaryConfigInput {
 }
 
 /**
+ * Tabla: public.kv_user_balances
+ */
+export interface KvUserBalances {
+  id: string;
+  user_id: string;
+  initial_balance: number;
+  savings_balance: number;
+  updated_at: string;
+}
+
+export interface UpsertKvUserBalancesInput {
+  initial_balance: number;
+  savings_balance: number;
+}
+
+/**
  * Tabla: public.kv_savings_goals
  */
 export interface KvSavingsGoal {
@@ -166,6 +182,12 @@ export interface TransactionFilterOptions {
 
 export interface MonthlyCashflowMetrics {
   monthKey: string; // YYYY-MM
+  initialBalance: number;
+  savingsBalance: number;
+  totalAllTimeIncome: number;
+  totalAllTimeExpenses: number;
+  currentBalance: number; // initial_balance + totalAllTimeIncome - totalAllTimeExpenses
+  projectedAfterCommitments: number; // currentBalance - pendingDebtThisMonth - pendingSubscriptionsThisMonth
   monthlyIncome: number;
   variableExpenses: number;
   fixedDebtCommitment: number;
@@ -174,8 +196,6 @@ export interface MonthlyCashflowMetrics {
   activeSubscriptionsCommitment: number;
   paidSubscriptionsThisMonth: number;
   pendingSubscriptionsThisMonth: number;
-  realFreeBalance: number;
-  hardwareSavedThisMonth: number;
   categoryBreakdown: Array<{
     category: string;
     total: number;
@@ -189,4 +209,4 @@ export type ActiveTab =
   | 'subscriptions'
   | 'salary'
   | 'transactions'
-  | 'hardware';
+  | 'savings';

@@ -5,11 +5,13 @@ import type {
   KvSavingsGoal,
   KvSubscription,
   KvTransaction,
+  KvUserBalances,
   NewKvDebtInput,
   NewKvSavingsGoalInput,
   NewKvSubscriptionInput,
   NewKvTransactionInput,
   UpsertKvSalaryConfigInput,
+  UpsertKvUserBalancesInput,
 } from '../types/database';
 
 function requireSupabase() {
@@ -37,11 +39,12 @@ export async function fetchAllKvData(): Promise<{
   subscriptions: KvSubscription[];
   savingsGoals: KvSavingsGoal[];
   salaryConfig: KvSalaryConfig | null;
+  userBalances: KvUserBalances | null;
 }> {
   const client = requireSupabase();
   const userId = await getAuthenticatedUserId();
 
-  const [txRes, debtRes, subRes, goalRes, salaryRes] = await Promise.all([
+  const [txRes, debtRes, subRes, goalRes, salaryRes, balancesRes] = await Promise.all([
     client
       .from('kv_transactions')
       .select('id, user_id, type, category, description, amount, date, debt_id, created_at')
@@ -74,6 +77,11 @@ export async function fetchAllKvData(): Promise<{
       )
       .eq('user_id', userId)
       .maybeSingle(),
+    client
+      .from('kv_user_balances')
+      .select('id, user_id, initial_balance, savings_balance, updated_at')
+      .eq('user_id', userId)
+      .maybeSingle(),
   ]);
 
   if (txRes.error) throw txRes.error;
@@ -81,6 +89,7 @@ export async function fetchAllKvData(): Promise<{
   if (subRes.error) throw subRes.error;
   if (goalRes.error) throw goalRes.error;
   if (salaryRes.error) throw salaryRes.error;
+  if (balancesRes.error) throw balancesRes.error;
 
   const rawSalary = salaryRes.data;
   const salaryConfig: KvSalaryConfig | null = rawSalary
@@ -96,6 +105,15 @@ export async function fetchAllKvData(): Promise<{
           ? rawSalary.non_working_dates.map(String)
           : [],
         auto_register: Boolean(rawSalary.auto_register),
+      }
+    : null;
+
+  const rawBalances = balancesRes.data;
+  const userBalances: KvUserBalances | null = rawBalances
+    ? {
+        ...rawBalances,
+        initial_balance: Number(rawBalances.initial_balance),
+        savings_balance: Number(rawBalances.savings_balance),
       }
     : null;
 
@@ -125,6 +143,7 @@ export async function fetchAllKvData(): Promise<{
       current_amount: Number(row.current_amount),
     })) as KvSavingsGoal[],
     salaryConfig,
+    userBalances,
   };
 }
 
@@ -439,4 +458,32 @@ export async function upsertKvSalaryConfig(
       : [],
     auto_register: Boolean(data.auto_register),
   } as KvSalaryConfig;
+}
+
+export async function upsertKvUserBalances(
+  input: UpsertKvUserBalancesInput
+): Promise<KvUserBalances> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const { data, error } = await client
+    .from('kv_user_balances')
+    .upsert(
+      {
+        user_id: userId,
+        initial_balance: Math.round(input.initial_balance),
+        savings_balance: Math.max(0, Math.round(input.savings_balance)),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    )
+    .select('id, user_id, initial_balance, savings_balance, updated_at')
+    .single();
+
+  if (error) throw error;
+  return {
+    ...data,
+    initial_balance: Number(data.initial_balance),
+    savings_balance: Number(data.savings_balance),
+  } as KvUserBalances;
 }

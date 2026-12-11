@@ -1,7 +1,7 @@
 {
-  "name": "KredoVault — Finanzas & Hardware COP",
+  "name": "KredoVault — Finanzas & Metas COP",
   "short_name": "KredoVault",
-  "description": "Control de gastos, deudas, mensualidades, salario y meta hardware en COP.",
+  "description": "Control de gastos, deudas, mensualidades, salario, ahorros y metas en COP.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

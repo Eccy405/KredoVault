@@ -13,6 +13,7 @@ import {
   updateKvSavingsGoal,
   updateKvSubscription,
   upsertKvSalaryConfig,
+  upsertKvUserBalances,
 } from '../lib/storage';
 import { getCurrentMonthKey, getTodayISO } from '../lib/format';
 import {
@@ -26,6 +27,7 @@ import {
   type KvSavingsGoal,
   type KvSubscription,
   type KvTransaction,
+  type KvUserBalances,
   type MonthlyCashflowMetrics,
   type NewKvDebtInput,
   type NewKvSavingsGoalInput,
@@ -51,10 +53,10 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   const [subscriptions, setSubscriptions] = useState<KvSubscription[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<KvSavingsGoal[]>([]);
   const [salaryConfig, setSalaryConfig] = useState<KvSalaryConfig | null>(null);
+  const [userBalances, setUserBalances] = useState<KvUserBalances | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Evita inserciones duplicadas en React StrictMode durante auto-registro
   const autoRegisteredRef = useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
@@ -64,6 +66,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       setSubscriptions([]);
       setSavingsGoals([]);
       setSalaryConfig(null);
+      setUserBalances(null);
       setLoading(false);
       return;
     }
@@ -77,6 +80,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       setSubscriptions(data.subscriptions);
       setSavingsGoals(data.savingsGoals);
       setSalaryConfig(data.salaryConfig);
+      setUserBalances(data.userBalances);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Error cargando los datos desde Supabase';
@@ -91,9 +95,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   }, [refresh]);
 
   /**
-   * Auto-registro mensual de salario sin duplicados:
-   * Si auto_register está activo y una fecha hábil de pago del mes actual ya llegó (<= hoy),
-   * verifica por descripción determinista en kv_transactions e inserta el ingreso si falta.
+   * Auto-registro mensual de salario sin duplicados en kv_transactions.
    */
   useEffect(() => {
     if (loading || !userId || !salaryConfig) return;
@@ -155,6 +157,59 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     };
   }, [loading, userId, salaryConfig, transactions]);
 
+  // --- Balances (public.kv_user_balances) ---
+
+  const updateInitialBalance = useCallback(
+    async (nextInitialBalance: number) => {
+      if (!userId) return;
+      const saved = await upsertKvUserBalances({
+        initial_balance: Math.round(nextInitialBalance),
+        savings_balance: userBalances?.savings_balance ?? 0,
+      });
+      setUserBalances(saved);
+      return saved;
+    },
+    [userId, userBalances]
+  );
+
+  const adjustGeneralSavings = useCallback(
+    async (delta: number, registerMovement: boolean, customNote?: string) => {
+      if (!userId || delta === 0) return;
+      const currentSavings = userBalances?.savings_balance ?? 0;
+      const nextSavings = Math.max(0, currentSavings + delta);
+      const effectiveDelta = nextSavings - currentSavings;
+      if (effectiveDelta === 0) return;
+
+      const saved = await upsertKvUserBalances({
+        initial_balance: userBalances?.initial_balance ?? 0,
+        savings_balance: nextSavings,
+      });
+      setUserBalances(saved);
+
+      if (registerMovement) {
+        const isDeposit = effectiveDelta > 0;
+        const createdTx = await createKvTransaction({
+          type: isDeposit ? 'expense' : 'income',
+          category: isDeposit ? 'Ahorro / Metas' : 'Otros Ingresos',
+          amount: Math.abs(effectiveDelta),
+          description:
+            customNote?.trim() ||
+            (isDeposit ? 'Abono a Fondo de Ahorro General' : 'Retiro de Fondo de Ahorro General'),
+          date: getTodayISO(),
+          debt_id: null,
+        });
+        setTransactions((prev) =>
+          [createdTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+        );
+      }
+
+      return saved;
+    },
+    [userId, userBalances]
+  );
+
+  // --- Movimientos (public.kv_transactions) ---
+
   const addTransaction = useCallback(
     async (input: NewKvTransactionInput) => {
       if (!userId) return;
@@ -175,6 +230,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     },
     [userId]
   );
+
+  // --- Deudas (public.kv_debts) ---
 
   const addDebt = useCallback(
     async (input: NewKvDebtInput) => {
@@ -351,7 +408,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     [userId, transactions]
   );
 
-  // --- Alcancía Hardware (public.kv_savings_goals) ---
+  // --- Metas Personales (public.kv_savings_goals) ---
 
   const addSavingsGoal = useCallback(
     async (input: NewKvSavingsGoalInput) => {
@@ -386,9 +443,9 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       if (registerExpense) {
         const createdTx = await createKvTransaction({
           type: 'expense',
-          category: 'Ahorro Hardware',
+          category: 'Ahorro / Metas',
           amount,
-          description: `Abono meta PC: ${goal.title}`,
+          description: `Abono meta: ${goal.title}`,
           date: getTodayISO(),
           debt_id: null,
         });
@@ -403,6 +460,18 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   );
 
   const metrics: MonthlyCashflowMetrics = useMemo(() => {
+    const initialBalance = userBalances?.initial_balance ?? 0;
+    const savingsBalance = userBalances?.savings_balance ?? 0;
+
+    // Saldo Actual Real = initial_balance + Total Ingresos registrados - Total Gastos registrados
+    let totalAllTimeIncome = 0;
+    let totalAllTimeExpenses = 0;
+    for (const tx of transactions) {
+      if (tx.type === 'income') totalAllTimeIncome += tx.amount;
+      else totalAllTimeExpenses += tx.amount;
+    }
+    const currentBalance = initialBalance + totalAllTimeIncome - totalAllTimeExpenses;
+
     const monthTx = transactions.filter((tx) => tx.date.startsWith(selectedMonth));
 
     const monthlyIncome = monthTx
@@ -463,16 +532,9 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       paidSubscriptionsThisMonth + remainingPlannedSubscriptions;
     const pendingSubscriptionsThisMonth = remainingPlannedSubscriptions;
 
-    // Saldo Real Libre = Ingresos - Gastos Variables - Deudas - Mensualidades Activas
-    const realFreeBalance =
-      monthlyIncome -
-      variableExpenses -
-      fixedDebtCommitment -
-      activeSubscriptionsCommitment;
-
-    const hardwareSavedThisMonth = monthTx
-      .filter((tx) => tx.type === 'expense' && tx.category === 'Ahorro Hardware')
-      .reduce((acc, tx) => acc + tx.amount, 0);
+    // Saldo proyectado tras compromisos pendientes del mes
+    const projectedAfterCommitments =
+      currentBalance - pendingDebtThisMonth - pendingSubscriptionsThisMonth;
 
     const totalsByCategory = new Map<string, number>();
     const allMonthExpenses = monthTx.filter((tx) => tx.type === 'expense');
@@ -492,6 +554,12 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
 
     return {
       monthKey: selectedMonth,
+      initialBalance,
+      savingsBalance,
+      totalAllTimeIncome,
+      totalAllTimeExpenses,
+      currentBalance,
+      projectedAfterCommitments,
       monthlyIncome,
       variableExpenses,
       fixedDebtCommitment,
@@ -500,11 +568,9 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       activeSubscriptionsCommitment,
       paidSubscriptionsThisMonth,
       pendingSubscriptionsThisMonth,
-      realFreeBalance,
-      hardwareSavedThisMonth,
       categoryBreakdown,
     };
-  }, [transactions, debts, subscriptions, selectedMonth]);
+  }, [transactions, debts, subscriptions, userBalances, selectedMonth]);
 
   return {
     transactions,
@@ -512,10 +578,13 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     subscriptions,
     savingsGoals,
     salaryConfig,
+    userBalances,
     metrics,
     loading,
     error,
     refresh,
+    updateInitialBalance,
+    adjustGeneralSavings,
     addTransaction,
     removeTransaction,
     addDebt,
