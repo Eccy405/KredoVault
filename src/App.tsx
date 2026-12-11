@@ -22,6 +22,7 @@ import { TransactionsView } from './components/TransactionsView';
 import { useKredoData } from './hooks/useKredoData';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { getCurrentMonthKey } from './lib/format';
+import { buildUrlForTab, parseCurrentRoute } from './lib/routes';
 import { supabase } from './lib/supabase';
 import type { ActiveTab, TransactionFilterOptions } from './types/database';
 
@@ -42,10 +43,36 @@ const NAV_ITEMS: Array<{
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => parseCurrentRoute().tab);
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
-  const [txFilter, setTxFilter] = useState<TransactionFilterOptions | null>(null);
+  const [txFilter, setTxFilter] = useState<TransactionFilterOptions | null>(
+    () => parseCurrentRoute().txFilter
+  );
   const { canInstall, promptInstall } = usePwaInstall();
+
+  // Normaliza '/' o rutas desconocidas a '/dashboard' sin agregar entrada extra al historial
+  // y sincroniza el estado al usar los botones Atrás/Adelante del navegador (popstate).
+  useEffect(() => {
+    const initial = parseCurrentRoute();
+    if (initial.needsCanonicalReplace) {
+      window.history.replaceState(
+        { tab: initial.tab, txFilter: initial.txFilter },
+        '',
+        buildUrlForTab(initial.tab, initial.txFilter)
+      );
+    }
+
+    const handlePopState = () => {
+      const next = parseCurrentRoute();
+      setActiveTab(next.tab);
+      setTxFilter(next.txFilter ?? (next.tab === 'transactions' ? { type: 'all', category: 'all' } : null));
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, []);
 
   useEffect(() => {
     if (!supabase) {
@@ -72,8 +99,19 @@ export default function App() {
 
   const handleNavigate = useCallback(
     (tab: ActiveTab, filter?: TransactionFilterOptions) => {
+      const nextFilter =
+        tab === 'transactions' ? (filter ? { ...filter } : { type: 'all' as const, category: 'all' }) : null;
+      const targetUrl = buildUrlForTab(tab, nextFilter);
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+
+      if (currentUrl !== targetUrl) {
+        window.history.pushState({ tab, txFilter: nextFilter }, '', targetUrl);
+      }
+
       if (tab === 'transactions') {
-        setTxFilter(filter ? { ...filter } : { type: 'all', category: 'all' });
+        setTxFilter(nextFilter);
+      } else {
+        setTxFilter(null);
       }
       setActiveTab(tab);
     },
@@ -342,7 +380,12 @@ export default function App() {
                 transactions={transactions}
                 selectedMonth={selectedMonth}
                 initialFilter={txFilter}
-                onClearInitialFilter={() => setTxFilter(null)}
+                onClearInitialFilter={() => {
+                  setTxFilter(null);
+                  if (window.location.pathname === '/movimientos' && window.location.search) {
+                    window.history.replaceState({ tab: 'transactions', txFilter: null }, '', '/movimientos');
+                  }
+                }}
                 onMonthChange={setSelectedMonth}
                 onAddTransaction={addTransaction}
                 onDeleteTransaction={removeTransaction}

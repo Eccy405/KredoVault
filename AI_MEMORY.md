@@ -120,3 +120,7 @@ KredoVault/
   - Agregada la categoría `Casa` (con badge púrpura e ícono de hogar) en `SUBSCRIPTION_CATEGORIES` y `SubscriptionsView.tsx`.
   - Extendido `billing_cycle` en `kv_subscriptions` con `'biweekly'` (*Quincenal*: días 15 y 30/fin de mes) y `'payday'` (*Cada día de pago*: sincronizado con los días hábiles del módulo Salario), manteniendo compatibilidad total con `'monthly'` y `'yearly'`.
   - Creado helper compartido `src/lib/subscriptions.ts` para equivalentes mensuales (`monto * 2`), proyección anual (`monto * 24`), conteo de pagos realizados en el mes (`X / 2`) y fecha exacta del próximo cobro en `SubscriptionsView.tsx`, `useKredoData.ts` y el bloque **Próximo Pago Más Cercano** de `DashboardView.tsx`.
+- **[v1.7 — Navegación Sincronizada con URL e Historial del Navegador]**
+  - Creado mapeador de rutas `src/lib/routes.ts` y sincronización con `window.history.pushState` / `replaceState` y `popstate` en `src/App.tsx` para todas las secciones: `/dashboard` (defecto desde `/`), `/deudas`, `/mensualidades`, `/salario`, `/movimientos` (con query params opcionales `?type=...&category=...`) y `/ahorros`.
+  - Estado inicial leído sincrónicamente desde `window.location` para evitar parpadeos o redirecciones forzadas al Dashboard al recargar (F5) o durante la verificación de sesión de Supabase Auth, y soporte completo de botones/gestos Atrás y Adelante en PC y PWA móvil.
+  - Verificada la regla de reescritura SPA en `vercel.json` (`/((?!assets/|icons/|manifest\.webmanifest|sw\.js).*)` → `/index.html`) para recargas directas sin errores 404.
