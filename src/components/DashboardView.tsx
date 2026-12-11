@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   TrendingUp,
   Wallet,
+  Wifi,
 } from 'lucide-react';
 import {
   formatCOP,
@@ -27,6 +28,8 @@ import {
   getBillingCycleLabel,
   getNextSubscriptionBillingInfo,
   getPaymentsPerMonth,
+  getSubscriptionGroup,
+  getSubscriptionGroupLabel,
   isMultiPaymentCycle,
 } from '../lib/subscriptions';
 import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
@@ -39,6 +42,7 @@ import type {
   KvTransaction,
   MonthlyCashflowMetrics,
   NavigateOptions,
+  SubscriptionGroup,
 } from '../types/database';
 
 interface DashboardViewProps {
@@ -56,7 +60,7 @@ interface DashboardViewProps {
 
 type ClosestPaymentCandidate =
   | {
-      kind: 'house' | 'subscription';
+      kind: SubscriptionGroup;
       id: string;
       name: string;
       subtitle: string;
@@ -125,26 +129,40 @@ export function DashboardView({
     [debts]
   );
   const activeHouseCommitments = useMemo(
-    () => subscriptions.filter((s) => s.is_active && s.category === 'Casa'),
+    () => subscriptions.filter((s) => s.is_active && getSubscriptionGroup(s.category) === 'casa'),
+    [subscriptions]
+  );
+  const activeConnectivityPlans = useMemo(
+    () =>
+      subscriptions.filter(
+        (s) => s.is_active && getSubscriptionGroup(s.category) === 'conectividad'
+      ),
     [subscriptions]
   );
   const activeDiscretionarySubs = useMemo(
-    () => subscriptions.filter((s) => s.is_active && s.category !== 'Casa'),
+    () =>
+      subscriptions.filter(
+        (s) => s.is_active && getSubscriptionGroup(s.category) === 'suscripciones'
+      ),
     [subscriptions]
   );
 
-  // Compromiso pendiente más cercano a vencer (Casa + Suscripciones + Deudas activas)
+  // Compromiso pendiente más cercano a vencer (Casa + Conectividad + Suscripciones + Deudas activas)
   const closestPayment: ClosestPaymentCandidate | null = useMemo(() => {
     const candidates: ClosestPaymentCandidate[] = [];
 
-    for (const sub of [...activeHouseCommitments, ...activeDiscretionarySubs]) {
+    for (const sub of [
+      ...activeHouseCommitments,
+      ...activeConnectivityPlans,
+      ...activeDiscretionarySubs,
+    ]) {
       const paidCount =
         paidSubCountThisMonth.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ?? 0;
       const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
       if (paidCount >= expectedPayments) continue;
       const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
       candidates.push({
-        kind: sub.category === 'Casa' ? 'house' : 'subscription',
+        kind: getSubscriptionGroup(sub.category),
         id: sub.id,
         name: sub.name,
         subtitle: `${sub.category} · ${getBillingCycleLabel(sub.billing_cycle)}`,
@@ -181,6 +199,7 @@ export function DashboardView({
     return candidates[0];
   }, [
     activeHouseCommitments,
+    activeConnectivityPlans,
     activeDiscretionarySubs,
     activeDebts,
     paidSubCountThisMonth,
@@ -361,7 +380,19 @@ export function DashboardView({
                 }}
                 className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600/15 border border-purple-400/40 hover:border-purple-300 hover:bg-purple-600/25 text-purple-100 transition-colors cursor-pointer"
               >
-                Casa: {formatCOP(metrics.houseMonthlyTotal, false)}
+                Casa y Servicios: {formatCOP(metrics.houseMonthlyTotal, false)}
+              </button>
+            )}
+            {metrics.connectivityMonthlyTotal > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigate('subscriptions', { subscriptionsSubTab: 'conectividad' });
+                }}
+                className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 border border-sky-400/40 hover:border-sky-300 hover:bg-sky-500/25 text-sky-100 transition-colors cursor-pointer"
+              >
+                Telefonía/Internet: {formatCOP(metrics.connectivityMonthlyTotal, false)}
               </button>
             )}
             <button
@@ -457,18 +488,13 @@ export function DashboardView({
           onClick={() =>
             closestPayment.kind === 'debt'
               ? onNavigate('debts')
-              : onNavigate('subscriptions', {
-                  subscriptionsSubTab: closestPayment.kind === 'house' ? 'casa' : 'suscripciones',
-                })
+              : onNavigate('subscriptions', { subscriptionsSubTab: closestPayment.kind })
           }
           onKeyDown={(e) =>
             handleCardKeyDown(e, () =>
               closestPayment.kind === 'debt'
                 ? onNavigate('debts')
-                : onNavigate('subscriptions', {
-                    subscriptionsSubTab:
-                      closestPayment.kind === 'house' ? 'casa' : 'suscripciones',
-                  })
+                : onNavigate('subscriptions', { subscriptionsSubTab: closestPayment.kind })
             )
           }
           className={`vault-card rounded-2xl p-4 sm:p-5 border-amber-500/30 flex flex-col md:flex-row md:items-center justify-between gap-4 ${interactiveCardClass}`}
@@ -483,11 +509,9 @@ export function DashboardView({
                   Próximo Pago Más Cercano
                 </span>
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-200">
-                  {closestPayment.kind === 'house'
-                    ? 'Casa'
-                    : closestPayment.kind === 'subscription'
-                      ? 'Mensualidad'
-                      : 'Deuda'}
+                  {closestPayment.kind === 'debt'
+                    ? 'Deuda'
+                    : getSubscriptionGroupLabel(closestPayment.kind)}
                 </span>
               </div>
 
@@ -583,7 +607,7 @@ export function DashboardView({
         </span>
       </div>
 
-      {/* 5 Breakdown KPI Cards (Ingresos, Variables, Deudas, Casa, Suscripciones) */}
+      {/* 6 Balanced Breakdown KPI Cards (2 filas x 3 columnas en escritorio, 3 x 2 en tablet) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {/* Ingresos del Mes */}
         <div
@@ -675,7 +699,7 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Aporte a la Casa (category === 'Casa') */}
+        {/* Casa y Servicios Públicos (grupo 'casa') */}
         <div
           role="button"
           tabIndex={0}
@@ -689,7 +713,7 @@ export function DashboardView({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
-              Aporte a la Casa
+              Casa y Servicios Públicos
             </span>
             <div className="w-9 h-9 rounded-xl bg-purple-600/20 border border-purple-400/35 flex items-center justify-center">
               <Home className="w-4 h-4 text-purple-300" />
@@ -712,7 +736,44 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Suscripciones / Mensualidades (category !== 'Casa') */}
+        {/* Telefonía e Internet (grupo 'conectividad') */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('subscriptions', { subscriptionsSubTab: 'conectividad' })}
+          onKeyDown={(e) =>
+            handleCardKeyDown(e, () =>
+              onNavigate('subscriptions', { subscriptionsSubTab: 'conectividad' })
+            )
+          }
+          className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-3 ${interactiveCardClass}`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              Telefonía e Internet
+            </span>
+            <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center">
+              <Wifi className="w-4 h-4 text-sky-300" />
+            </div>
+          </div>
+          <div>
+            <p className="text-xl sm:text-2xl font-bold text-sky-300 tracking-tight tabular-nums break-words">
+              {formatCOP(metrics.connectivityMonthlyTotal)}
+            </p>
+            <p className="text-xs text-zinc-400 mt-1">
+              Pagado:{' '}
+              <span className="text-emerald-400">
+                {formatCOP(metrics.connectivityPaidThisMonth, false)}
+              </span>{' '}
+              · Pendiente:{' '}
+              <span className="text-amber-300">
+                {formatCOP(metrics.connectivityPendingThisMonth, false)}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {/* Suscripciones Recortables (grupo 'suscripciones') */}
         <div
           role="button"
           tabIndex={0}
@@ -726,7 +787,7 @@ export function DashboardView({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
-              Suscripciones / Mensualidades
+              Suscripciones (Recortables)
             </span>
             <div className="w-9 h-9 rounded-xl bg-fuchsia-500/15 border border-fuchsia-500/25 flex items-center justify-center">
               <CalendarSync className="w-4 h-4 text-fuchsia-400" />
@@ -750,82 +811,183 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Dedicated Block: Aporte a la Casa */}
-      {activeHouseCommitments.length > 0 && (
-        <section
-          role="button"
-          tabIndex={0}
-          onClick={() => onNavigate('subscriptions', { subscriptionsSubTab: 'casa' })}
-          onKeyDown={(e) =>
-            handleCardKeyDown(e, () =>
-              onNavigate('subscriptions', { subscriptionsSubTab: 'casa' })
-            )
-          }
-          className={`vault-card rounded-2xl p-5 space-y-4 border-purple-500/30 ${interactiveCardClass}`}
+      {/* Dedicated Blocks: Casa y Servicios Públicos + Telefonía e Internet */}
+      {(activeHouseCommitments.length > 0 || activeConnectivityPlans.length > 0) && (
+        <div
+          className={`grid grid-cols-1 gap-5 ${
+            activeHouseCommitments.length > 0 && activeConnectivityPlans.length > 0
+              ? 'lg:grid-cols-2'
+              : ''
+          }`}
         >
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2 flex-wrap">
-              <Home className="w-4 h-4 text-purple-300 shrink-0" />
-              <h3 className="text-base font-semibold text-white">Aporte a la Casa</h3>
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-600/20 border border-purple-400/35 text-purple-200 tabular-nums">
-                {formatCOP(metrics.houseMonthlyTotal)} / mes
-              </span>
-            </div>
-            <span className="text-xs font-medium text-purple-400 shrink-0">Administrar →</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {activeHouseCommitments.map((sub) => {
-              const paidCount =
-                paidSubCountThisMonth.get(
-                  getSubscriptionPaymentDescription(sub.name).toLowerCase()
-                ) ?? 0;
-              const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-              const isFullyPaid = paidCount >= expectedPayments;
-              const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
-              const isMulti = isMultiPaymentCycle(sub.billing_cycle);
-
-              return (
-                <div
-                  key={sub.id}
-                  className="rounded-xl bg-[#0b0a12] border border-purple-500/20 hover:border-purple-400/50 p-3.5 flex items-center justify-between gap-3 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-white truncate">{sub.name}</p>
-                    <p className="text-xs text-zinc-400 mt-0.5">
-                      Día{' '}
-                      <span className="text-zinc-200 font-medium">{billingInfo.dayOfMonth}</span> (
-                      {billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
-                      <span className="text-purple-300 font-medium tabular-nums">
-                        {formatCOP(sub.monthly_amount)}
-                        {isMulti ? ' / pago' : ''}
-                      </span>
-                    </p>
-                  </div>
-                  {isFullyPaid ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Pagado
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void onQuickPaySubscription(sub);
-                      }}
-                      className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-100 border border-purple-400/45 transition-colors shrink-0 cursor-pointer"
-                    >
-                      {expectedPayments > 1
-                        ? `Pagar (${paidCount}/${expectedPayments})`
-                        : 'Pagar mes'}
-                    </button>
-                  )}
+          {activeHouseCommitments.length > 0 && (
+            <section
+              role="button"
+              tabIndex={0}
+              onClick={() => onNavigate('subscriptions', { subscriptionsSubTab: 'casa' })}
+              onKeyDown={(e) =>
+                handleCardKeyDown(e, () =>
+                  onNavigate('subscriptions', { subscriptionsSubTab: 'casa' })
+                )
+              }
+              className={`vault-card rounded-2xl p-5 space-y-4 border-purple-500/30 ${interactiveCardClass}`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Home className="w-4 h-4 text-purple-300 shrink-0" />
+                  <h3 className="text-base font-semibold text-white">Casa y Servicios</h3>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-600/20 border border-purple-400/35 text-purple-200 tabular-nums">
+                    {formatCOP(metrics.houseMonthlyTotal)} / mes
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-        </section>
+                <span className="text-xs font-medium text-purple-400 shrink-0">Administrar →</span>
+              </div>
+
+              <div className="space-y-3">
+                {activeHouseCommitments.map((sub) => {
+                  const paidCount =
+                    paidSubCountThisMonth.get(
+                      getSubscriptionPaymentDescription(sub.name).toLowerCase()
+                    ) ?? 0;
+                  const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+                  const isFullyPaid = paidCount >= expectedPayments;
+                  const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+                  const isMulti = isMultiPaymentCycle(sub.billing_cycle);
+
+                  return (
+                    <div
+                      key={sub.id}
+                      className="rounded-xl bg-[#0b0a12] border border-purple-500/20 hover:border-purple-400/50 p-3.5 flex items-center justify-between gap-3 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">
+                          {sub.name}{' '}
+                          <span className="text-xs font-normal text-zinc-400">
+                            · {sub.category}
+                          </span>
+                        </p>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Día{' '}
+                          <span className="text-zinc-200 font-medium">
+                            {billingInfo.dayOfMonth}
+                          </span>{' '}
+                          ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
+                          <span className="text-purple-300 font-medium tabular-nums">
+                            {formatCOP(sub.monthly_amount)}
+                            {isMulti ? ' / pago' : ''}
+                          </span>
+                        </p>
+                      </div>
+                      {isFullyPaid ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Pagado
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onQuickPaySubscription(sub);
+                          }}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-100 border border-purple-400/45 transition-colors shrink-0 cursor-pointer"
+                        >
+                          {expectedPayments > 1
+                            ? `Pagar (${paidCount}/${expectedPayments})`
+                            : 'Pagar mes'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {activeConnectivityPlans.length > 0 && (
+            <section
+              role="button"
+              tabIndex={0}
+              onClick={() => onNavigate('subscriptions', { subscriptionsSubTab: 'conectividad' })}
+              onKeyDown={(e) =>
+                handleCardKeyDown(e, () =>
+                  onNavigate('subscriptions', { subscriptionsSubTab: 'conectividad' })
+                )
+              }
+              className={`vault-card rounded-2xl p-5 space-y-4 border-sky-500/25 ${interactiveCardClass}`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Wifi className="w-4 h-4 text-sky-300 shrink-0" />
+                  <h3 className="text-base font-semibold text-white">Telefonía e Internet</h3>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-200 tabular-nums">
+                    {formatCOP(metrics.connectivityMonthlyTotal)} / mes
+                  </span>
+                </div>
+                <span className="text-xs font-medium text-purple-400 shrink-0">Administrar →</span>
+              </div>
+
+              <div className="space-y-3">
+                {activeConnectivityPlans.map((sub) => {
+                  const paidCount =
+                    paidSubCountThisMonth.get(
+                      getSubscriptionPaymentDescription(sub.name).toLowerCase()
+                    ) ?? 0;
+                  const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+                  const isFullyPaid = paidCount >= expectedPayments;
+                  const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+                  const isMulti = isMultiPaymentCycle(sub.billing_cycle);
+
+                  return (
+                    <div
+                      key={sub.id}
+                      className="rounded-xl bg-[#0b0a12] border border-sky-500/20 hover:border-sky-400/50 p-3.5 flex items-center justify-between gap-3 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">
+                          {sub.name}{' '}
+                          <span className="text-xs font-normal text-sky-300/80">
+                            · {sub.category}
+                          </span>
+                        </p>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Día{' '}
+                          <span className="text-zinc-200 font-medium">
+                            {billingInfo.dayOfMonth}
+                          </span>{' '}
+                          ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
+                          <span className="text-sky-300 font-medium tabular-nums">
+                            {formatCOP(sub.monthly_amount)}
+                            {isMulti ? ' / pago' : ''}
+                          </span>
+                        </p>
+                      </div>
+                      {isFullyPaid ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Pagado
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onQuickPaySubscription(sub);
+                          }}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/35 text-sky-100 border border-sky-400/40 transition-colors shrink-0 cursor-pointer"
+                        >
+                          {expectedPayments > 1
+                            ? `Pagar (${paidCount}/${expectedPayments})`
+                            : 'Pagar mes'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
       )}
 
       {/* Middle grid: Deudas Activas + Mensualidades Activas */}

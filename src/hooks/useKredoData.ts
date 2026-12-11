@@ -23,7 +23,7 @@ import {
   calculateMonthlySalaryPayments,
   type ScheduledSalaryPayment,
 } from '../lib/salary';
-import { getPaymentsPerMonth } from '../lib/subscriptions';
+import { getPaymentsPerMonth, getSubscriptionGroup } from '../lib/subscriptions';
 import {
   SUBSCRIPTION_CATEGORIES,
   type KvDebt,
@@ -601,7 +601,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       return acc + loan.remaining_amount;
     }, 0);
 
-    // 2. Separación: Aporte a la Casa (category === 'Casa') vs. Suscripciones/Mensualidades (category !== 'Casa')
+    // 2. Separación en 3 grupos sobre kv_subscriptions: 'casa', 'conectividad', 'suscripciones'
     const monthSubscriptionTxs = monthTx.filter(isSubscriptionTx);
 
     const paidCountBySubDesc = new Map<string, number>();
@@ -610,46 +610,40 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       paidCountBySubDesc.set(key, (paidCountBySubDesc.get(key) ?? 0) + 1);
     }
 
-    const houseCommitments = subscriptions.filter(
-      (sub) => sub.is_active && sub.category === 'Casa'
-    );
-    const discretionarySubscriptions = subscriptions.filter(
-      (sub) => sub.is_active && sub.category !== 'Casa'
-    );
+    const computeGroupPending = (group: 'casa' | 'conectividad' | 'suscripciones') =>
+      subscriptions
+        .filter((sub) => sub.is_active && getSubscriptionGroup(sub.category) === group)
+        .reduce((acc, sub) => {
+          const expectedDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
+          const paidCount = paidCountBySubDesc.get(expectedDesc) ?? 0;
+          const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+          const remainingPayments = Math.max(0, expectedPayments - paidCount);
+          return acc + remainingPayments * sub.monthly_amount;
+        }, 0);
 
-    const housePaidThisMonth = monthSubscriptionTxs
-      .filter((tx) => tx.category === 'Casa')
-      .reduce((acc, tx) => acc + tx.amount, 0);
+    const computeGroupPaid = (group: 'casa' | 'conectividad' | 'suscripciones') =>
+      monthSubscriptionTxs
+        .filter((tx) => getSubscriptionGroup(tx.category) === group)
+        .reduce((acc, tx) => acc + tx.amount, 0);
 
-    const housePendingThisMonth = houseCommitments.reduce((acc, sub) => {
-      const expectedDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
-      const paidCount = paidCountBySubDesc.get(expectedDesc) ?? 0;
-      const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-      const remainingPayments = Math.max(0, expectedPayments - paidCount);
-      return acc + remainingPayments * sub.monthly_amount;
-    }, 0);
-
+    const housePaidThisMonth = computeGroupPaid('casa');
+    const housePendingThisMonth = computeGroupPending('casa');
     const houseMonthlyTotal = housePaidThisMonth + housePendingThisMonth;
 
-    const subscriptionsPaidThisMonth = monthSubscriptionTxs
-      .filter((tx) => tx.category !== 'Casa')
-      .reduce((acc, tx) => acc + tx.amount, 0);
+    const connectivityPaidThisMonth = computeGroupPaid('conectividad');
+    const connectivityPendingThisMonth = computeGroupPending('conectividad');
+    const connectivityMonthlyTotal = connectivityPaidThisMonth + connectivityPendingThisMonth;
 
-    const subscriptionsPendingThisMonth = discretionarySubscriptions.reduce((acc, sub) => {
-      const expectedDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
-      const paidCount = paidCountBySubDesc.get(expectedDesc) ?? 0;
-      const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-      const remainingPayments = Math.max(0, expectedPayments - paidCount);
-      return acc + remainingPayments * sub.monthly_amount;
-    }, 0);
-
+    const subscriptionsPaidThisMonth = computeGroupPaid('suscripciones');
+    const subscriptionsPendingThisMonth = computeGroupPending('suscripciones');
     const subscriptionsMonthlyTotal = subscriptionsPaidThisMonth + subscriptionsPendingThisMonth;
 
-    // Saldo proyectado tras compromisos pendientes del mes (Deudas + Casa + Suscripciones)
+    // Saldo proyectado tras compromisos pendientes del mes (Deudas + Casa + Conectividad + Suscripciones)
     const projectedAfterCommitments =
       currentBalance -
       pendingDebtThisMonth -
       housePendingThisMonth -
+      connectivityPendingThisMonth -
       subscriptionsPendingThisMonth;
 
     const totalsByCategory = new Map<string, number>();
@@ -686,6 +680,9 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       houseMonthlyTotal,
       housePaidThisMonth,
       housePendingThisMonth,
+      connectivityMonthlyTotal,
+      connectivityPaidThisMonth,
+      connectivityPendingThisMonth,
       subscriptionsMonthlyTotal,
       subscriptionsPaidThisMonth,
       subscriptionsPendingThisMonth,

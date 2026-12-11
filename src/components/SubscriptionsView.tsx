@@ -5,11 +5,14 @@ import {
   CheckCircle2,
   Clock,
   Home,
+  Info,
   PauseCircle,
   Pencil,
   PlayCircle,
   Plus,
+  Smartphone,
   Trash2,
+  Wifi,
 } from 'lucide-react';
 import { formatCOP, formatShortDate, parseCOPInput } from '../lib/format';
 import {
@@ -17,19 +20,19 @@ import {
   getNextSubscriptionBillingInfo,
   getPaymentsPerMonth,
   getSubscriptionAnnualTotal,
+  getSubscriptionGroup,
   getSubscriptionMonthlyTotal,
   isMultiPaymentCycle,
 } from '../lib/subscriptions';
 import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
-import {
-  SUBSCRIPTION_CATEGORIES,
-  type BillingCycle,
-  type KvSalaryConfig,
-  type KvSubscription,
-  type KvTransaction,
-  type NewKvSubscriptionInput,
-  type SubscriptionCategory,
-  type SubscriptionsSubTab,
+import type {
+  BillingCycle,
+  KvSalaryConfig,
+  KvSubscription,
+  KvTransaction,
+  NewKvSubscriptionInput,
+  SubscriptionCategory,
+  SubscriptionsSubTab,
 } from '../types/database';
 
 interface SubscriptionsViewProps {
@@ -80,28 +83,32 @@ export function SubscriptionsView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const isHouseTab = activeSubTab === 'casa';
+  // Clasificación en los 3 grupos financieros
+  const groupedLists = useMemo(() => {
+    const casa: KvSubscription[] = [];
+    const conectividad: KvSubscription[] = [];
+    const suscripciones: KvSubscription[] = [];
 
-  // Separación estricta: category === 'Casa' vs. category !== 'Casa'
-  const houseSubscriptions = useMemo(
-    () => subscriptions.filter((s) => s.category === 'Casa'),
-    [subscriptions]
-  );
-  const discretionarySubscriptions = useMemo(
-    () => subscriptions.filter((s) => s.category !== 'Casa'),
-    [subscriptions]
-  );
+    for (const sub of subscriptions) {
+      const grp = getSubscriptionGroup(sub.category);
+      if (grp === 'casa') casa.push(sub);
+      else if (grp === 'conectividad') conectividad.push(sub);
+      else suscripciones.push(sub);
+    }
 
-  const visibleList = isHouseTab ? houseSubscriptions : discretionarySubscriptions;
+    return { casa, conectividad, suscripciones };
+  }, [subscriptions]);
+
+  const visibleList = groupedLists[activeSubTab];
   const visibleActive = useMemo(() => visibleList.filter((s) => s.is_active), [visibleList]);
 
-  const activeHouseCount = useMemo(
-    () => houseSubscriptions.filter((s) => s.is_active).length,
-    [houseSubscriptions]
-  );
-  const activeDiscretionaryCount = useMemo(
-    () => discretionarySubscriptions.filter((s) => s.is_active).length,
-    [discretionarySubscriptions]
+  const activeCounts = useMemo(
+    () => ({
+      suscripciones: groupedLists.suscripciones.filter((s) => s.is_active).length,
+      casa: groupedLists.casa.filter((s) => s.is_active).length,
+      conectividad: groupedLists.conectividad.filter((s) => s.is_active).length,
+    }),
+    [groupedLists]
   );
 
   const totalMonthlyActive = useMemo(
@@ -132,11 +139,10 @@ export function SubscriptionsView({
     return counts;
   }, [transactions, selectedMonth]);
 
-  // Para la pestaña Casa: conteo de pagos realizados vs. esperados en el mes
   const houseMonthPaymentsStats = useMemo(() => {
     let paid = 0;
     let expected = 0;
-    for (const sub of houseSubscriptions) {
+    for (const sub of groupedLists.casa) {
       if (!sub.is_active) continue;
       const exp = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
       const done =
@@ -145,34 +151,40 @@ export function SubscriptionsView({
       paid += Math.min(done, exp);
     }
     return { paid, expected };
-  }, [houseSubscriptions, salaryConfig, paidCountBySubDesc]);
+  }, [groupedLists.casa, salaryConfig, paidCountBySubDesc]);
 
   const isFormMultiPayment = isMultiPaymentCycle(billingCycle);
   const formPaymentsPerMonth = getPaymentsPerMonth(billingCycle, salaryConfig);
   const parsedFormAmount = parseCOPInput(monthlyAmountInput);
 
+  const getDefaultsForTab = (
+    tab: SubscriptionsSubTab
+  ): { defaultCat: SubscriptionCategory; defaultCycle: BillingCycle } => {
+    if (tab === 'casa') return { defaultCat: 'Casa', defaultCycle: 'payday' };
+    if (tab === 'conectividad')
+      return { defaultCat: 'Combo Celular + Internet/TV', defaultCycle: 'monthly' };
+    return { defaultCat: 'Suscripciones', defaultCycle: 'monthly' };
+  };
+
   const resetForm = () => {
+    const { defaultCat, defaultCycle } = getDefaultsForTab(activeSubTab);
     setEditingId(null);
     setName('');
-    setCategory(isHouseTab ? 'Casa' : 'Suscripciones');
+    setCategory(defaultCat);
     setMonthlyAmountInput('');
     setBillingDay('15');
-    setBillingCycle(isHouseTab ? 'payday' : 'monthly');
+    setBillingCycle(defaultCycle);
     setShowForm(false);
   };
 
   const openCreateForm = () => {
+    const { defaultCat, defaultCycle } = getDefaultsForTab(activeSubTab);
     setEditingId(null);
     setName('');
+    setCategory(defaultCat);
     setMonthlyAmountInput('');
     setBillingDay('15');
-    if (isHouseTab) {
-      setCategory('Casa');
-      setBillingCycle('payday');
-    } else {
-      setCategory('Suscripciones');
-      setBillingCycle('monthly');
-    }
+    setBillingCycle(defaultCycle);
     setErrorMsg(null);
     setShowForm(true);
   };
@@ -220,11 +232,10 @@ export function SubscriptionsView({
           billing_cycle: billingCycle,
           is_active: true,
         });
-        setFeedback(`"${name.trim()}" guardado en ${category === 'Casa' ? 'Aporte a la Casa' : 'Suscripciones'}.`);
+        setFeedback(`"${name.trim()}" guardado correctamente.`);
       }
 
-      // Si el usuario guardó en la otra sub-pestaña, cambiamos suavemente para que lo vea
-      const targetTab: SubscriptionsSubTab = category === 'Casa' ? 'casa' : 'suscripciones';
+      const targetTab = getSubscriptionGroup(category);
       if (targetTab !== activeSubTab) {
         onSubTabChange(targetTab);
       }
@@ -272,19 +283,48 @@ export function SubscriptionsView({
     }
   };
 
+  const headerMeta = {
+    suscripciones: {
+      eyebrow: 'Servicios y Membresías Recortables',
+      title: 'Suscripciones y Membresías',
+      addLabel: 'Nueva suscripción',
+      kpiTotalLabel: 'Total Suscripciones / mes',
+      kpiThirdLabel: 'Activas',
+      emptyTitle: 'Sin suscripciones registradas',
+      emptyDesc:
+        'Agrega tus suscripciones o membresías para saber exactamente cuánto puedes ahorrar si cancelas alguna.',
+    },
+    casa: {
+      eyebrow: 'Obligaciones Fijas del Hogar',
+      title: 'Casa y Servicios Públicos',
+      addLabel: 'Nuevo aporte / servicio',
+      kpiTotalLabel: 'Total Casa y Servicios / mes',
+      kpiThirdLabel: 'Pagos del mes',
+      emptyTitle: 'Sin aportes ni servicios del hogar',
+      emptyDesc:
+        'Registra aquí tu aporte a la casa y servicios públicos (agua, luz, gas, administración).',
+    },
+    conectividad: {
+      eyebrow: 'Plan Celular, Internet y Combos',
+      title: 'Telefonía, Internet y Planes',
+      addLabel: 'Nuevo plan / servicio',
+      kpiTotalLabel: 'Total Conectividad / mes',
+      kpiThirdLabel: 'Activos',
+      emptyTitle: 'Sin planes de conectividad registrados',
+      emptyDesc:
+        'Registra tu plan celular, internet/TV hogar o un combo todo incluido en un solo pago mensual.',
+    },
+  }[activeSubTab];
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-purple-400">
-            {isHouseTab
-              ? 'Gasto Fijo Obligatorio del Hogar'
-              : 'Servicios y Suscripciones Recortables'}
+            {headerMeta.eyebrow}
           </p>
-          <h2 className="text-2xl font-bold text-white tracking-tight">
-            {isHouseTab ? 'Aporte a la Casa' : 'Suscripciones y Mensualidades'}
-          </h2>
+          <h2 className="text-2xl font-bold text-white tracking-tight">{headerMeta.title}</h2>
         </div>
         <button
           type="button"
@@ -292,16 +332,12 @@ export function SubscriptionsView({
           className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          {showForm
-            ? 'Cerrar formulario'
-            : isHouseTab
-              ? 'Nuevo aporte'
-              : 'Nueva suscripción'}
+          {showForm ? 'Cerrar formulario' : headerMeta.addLabel}
         </button>
       </div>
 
-      {/* Sub-tabs: Suscripciones vs. Aporte a la Casa */}
-      <div className="grid grid-cols-2 p-1 rounded-2xl bg-[#12101c] border border-purple-500/20 max-w-md">
+      {/* 3 Responsive Sub-tabs */}
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[#12101c] border border-purple-500/20 max-w-2xl">
         <button
           type="button"
           onClick={() => {
@@ -309,17 +345,20 @@ export function SubscriptionsView({
             setShowForm(false);
             setErrorMsg(null);
           }}
-          className={`min-h-[44px] py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer ${
-            !isHouseTab
+          className={`min-h-[44px] py-2 px-2 sm:px-3 rounded-xl text-[11px] sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 min-w-0 cursor-pointer ${
+            activeSubTab === 'suscripciones'
               ? 'bg-fuchsia-600/25 text-white border border-fuchsia-500/45 shadow-sm'
               : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
           }`}
         >
-          <CalendarSync className="w-4 h-4 shrink-0" />
-          <span className="truncate">Suscripciones</span>
-          {activeDiscretionaryCount > 0 && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-200">
-              {activeDiscretionaryCount}
+          <CalendarSync className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">
+            <span className="sm:hidden">Suscrip.</span>
+            <span className="hidden sm:inline">Suscripciones</span>
+          </span>
+          {activeCounts.suscripciones > 0 && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-200 shrink-0">
+              {activeCounts.suscripciones}
             </span>
           )}
         </button>
@@ -331,17 +370,45 @@ export function SubscriptionsView({
             setShowForm(false);
             setErrorMsg(null);
           }}
-          className={`min-h-[44px] py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer ${
-            isHouseTab
+          className={`min-h-[44px] py-2 px-2 sm:px-3 rounded-xl text-[11px] sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 min-w-0 cursor-pointer ${
+            activeSubTab === 'casa'
               ? 'bg-purple-600/30 text-white border border-purple-500/45 shadow-sm'
               : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
           }`}
         >
-          <Home className="w-4 h-4 shrink-0" />
-          <span className="truncate">Aporte a la Casa</span>
-          {activeHouseCount > 0 && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-purple-500/25 text-purple-200">
-              {activeHouseCount}
+          <Home className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">
+            <span className="sm:hidden">Casa</span>
+            <span className="hidden sm:inline">Casa y Servicios</span>
+          </span>
+          {activeCounts.casa > 0 && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-purple-500/25 text-purple-200 shrink-0">
+              {activeCounts.casa}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onSubTabChange('conectividad');
+            setShowForm(false);
+            setErrorMsg(null);
+          }}
+          className={`min-h-[44px] py-2 px-2 sm:px-3 rounded-xl text-[11px] sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 min-w-0 cursor-pointer ${
+            activeSubTab === 'conectividad'
+              ? 'bg-sky-600/25 text-white border border-sky-400/45 shadow-sm'
+              : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+          }`}
+        >
+          <Wifi className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">
+            <span className="sm:hidden">Planes</span>
+            <span className="hidden sm:inline">Telefonía e Internet</span>
+          </span>
+          {activeCounts.conectividad > 0 && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-sky-500/25 text-sky-200 shrink-0">
+              {activeCounts.conectividad}
             </span>
           )}
         </button>
@@ -351,7 +418,7 @@ export function SubscriptionsView({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="vault-card-glow rounded-2xl p-4">
           <p className="text-xs text-purple-200 uppercase font-semibold">
-            {isHouseTab ? 'Total Casa / mes' : 'Total Suscripciones / mes'}
+            {headerMeta.kpiTotalLabel}
           </p>
           <p className="text-xl font-extrabold text-white mt-1 tabular-nums break-words">
             {formatCOP(totalMonthlyActive)}{' '}
@@ -368,10 +435,10 @@ export function SubscriptionsView({
 
         <div className="vault-card rounded-2xl p-4">
           <p className="text-xs text-zinc-400 uppercase font-semibold">
-            {isHouseTab ? 'Pagos del mes' : 'Cantidad Activa'}
+            {headerMeta.kpiThirdLabel}
           </p>
           <p className="text-xl font-bold text-white mt-1 tabular-nums">
-            {isHouseTab
+            {activeSubTab === 'casa'
               ? `${houseMonthPaymentsStats.paid} / ${houseMonthPaymentsStats.expected}`
               : `${visibleActive.length} de ${visibleList.length}`}
           </p>
@@ -395,12 +462,20 @@ export function SubscriptionsView({
       {showForm && (
         <form onSubmit={handleSubmit} className="vault-card rounded-2xl p-5 space-y-4">
           <h3 className="text-base font-semibold text-white">
-            {editingId
-              ? 'Editar Registro'
-              : isHouseTab
-                ? 'Registrar Aporte a la Casa'
-                : 'Registrar Suscripción o Mensualidad'}
+            {editingId ? 'Editar Registro' : headerMeta.addLabel}
           </h3>
+
+          {(activeSubTab === 'conectividad' ||
+            getSubscriptionGroup(category) === 'conectividad') && (
+            <div className="rounded-xl bg-sky-500/10 border border-sky-400/30 px-3.5 py-2.5 text-xs text-sky-200 flex items-start gap-2">
+              <Info className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
+              <span>
+                Si tu plan de celular ya incluye el internet y la TV de la casa en una sola factura,
+                elige <strong>Combo Celular + Internet/TV</strong> para registrarlo como un único
+                pago.
+              </span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="space-y-1.5">
@@ -411,9 +486,11 @@ export function SubscriptionsView({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={
-                  isHouseTab
-                    ? 'Ej. Aporte Casa, Arriendo, Servicios Hogar'
-                    : 'Ej. Google AI Pro, Twitch, Crunchyroll, Plan Móvil'
+                  activeSubTab === 'casa'
+                    ? 'Ej. Aporte Casa, Luz, Agua, Gas'
+                    : activeSubTab === 'conectividad'
+                      ? 'Ej. Plan Claro Combo Hogar + Móvil, Movistar Fibra'
+                      : 'Ej. Google AI Pro, Twitch, Crunchyroll'
                 }
                 className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
@@ -426,11 +503,24 @@ export function SubscriptionsView({
                 onChange={(e) => setCategory(e.target.value as SubscriptionCategory)}
                 className="vault-input w-full rounded-xl px-3.5 py-2.5"
               >
-                {SUBSCRIPTION_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
+                <optgroup label="Casa y Servicios Públicos">
+                  <option value="Casa">Casa</option>
+                  <option value="Servicios Públicos">Servicios Públicos</option>
+                  {category === 'Servicios' && <option value="Servicios">Servicios (anterior)</option>}
+                </optgroup>
+                <optgroup label="Telefonía, Internet y Planes">
+                  <option value="Combo Celular + Internet/TV">Combo Celular + Internet/TV</option>
+                  <option value="Plan Celular">Plan Celular</option>
+                  <option value="Internet / TV Hogar">Internet / TV Hogar</option>
+                  {category === 'Telefonía/Internet' && (
+                    <option value="Telefonía/Internet">Telefonía/Internet (anterior)</option>
+                  )}
+                </optgroup>
+                <optgroup label="Suscripciones y Membresías">
+                  <option value="Suscripciones">Suscripciones</option>
+                  <option value="Membresías">Membresías</option>
+                  <option value="Otros">Otros</option>
+                </optgroup>
               </select>
             </div>
 
@@ -458,7 +548,7 @@ export function SubscriptionsView({
                 required
                 value={monthlyAmountInput}
                 onChange={(e) => setMonthlyAmountInput(e.target.value)}
-                placeholder={isFormMultiPayment ? 'Ej. 300000' : 'Ej. 31000'}
+                placeholder={isFormMultiPayment ? 'Ej. 300000' : 'Ej. 85000'}
                 className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
               {parsedFormAmount > 0 && (
@@ -506,13 +596,7 @@ export function SubscriptionsView({
               disabled={submitting}
               className="neon-button px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
             >
-              {submitting
-                ? 'Guardando...'
-                : editingId
-                  ? 'Guardar Cambios'
-                  : isHouseTab
-                    ? 'Guardar Aporte'
-                    : 'Guardar Suscripción'}
+              {submitting ? 'Guardando...' : editingId ? 'Guardar Cambios' : 'Guardar'}
             </button>
           </div>
         </form>
@@ -521,19 +605,15 @@ export function SubscriptionsView({
       {/* List */}
       {visibleList.length === 0 ? (
         <div className="vault-card rounded-2xl p-10 text-center space-y-2">
-          {isHouseTab ? (
+          {activeSubTab === 'casa' ? (
             <Home className="w-8 h-8 text-purple-400 mx-auto opacity-80" />
+          ) : activeSubTab === 'conectividad' ? (
+            <Wifi className="w-8 h-8 text-sky-400 mx-auto opacity-80" />
           ) : (
             <CalendarSync className="w-8 h-8 text-fuchsia-400 mx-auto opacity-80" />
           )}
-          <p className="text-base font-semibold text-white">
-            {isHouseTab ? 'Sin aportes a la casa registrados' : 'Sin suscripciones registradas'}
-          </p>
-          <p className="text-sm text-zinc-400">
-            {isHouseTab
-              ? 'Registra aquí tu aporte fijo al hogar para separarlo claramente de tus suscripciones opcionales.'
-              : 'Agrega tus suscripciones, internet, plan móvil o servicios para saber exactamente cuánto puedes ahorrar si decides cancelar alguno.'}
-          </p>
+          <p className="text-base font-semibold text-white">{headerMeta.emptyTitle}</p>
+          <p className="text-sm text-zinc-400">{headerMeta.emptyDesc}</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -556,7 +636,8 @@ export function SubscriptionsView({
                   : `Faltan ${billingInfo.daysUntil} días`;
 
             const countdownUrgent = sub.is_active && billingInfo.daysUntil <= 5;
-            const isCasa = sub.category === 'Casa';
+            const group = getSubscriptionGroup(sub.category);
+            const isCombo = sub.category === 'Combo Celular + Internet/TV';
 
             return (
               <article
@@ -596,16 +677,28 @@ export function SubscriptionsView({
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap text-xs">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${
-                            isCasa
-                              ? 'bg-purple-600/25 border-purple-400/50 text-purple-200'
-                              : 'bg-zinc-900 border-zinc-800 text-zinc-300'
-                          }`}
-                        >
-                          {isCasa && <Home className="w-3 h-3 text-purple-300" />}
-                          {sub.category}
-                        </span>
+                        {isCombo ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-semibold bg-sky-500/15 border-sky-400/45 text-sky-200">
+                            <Smartphone className="w-3 h-3 text-sky-300" />
+                            <Wifi className="w-3 h-3 text-purple-300" />
+                            Combo Celular + Internet/TV
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${
+                              group === 'casa'
+                                ? 'bg-purple-600/25 border-purple-400/50 text-purple-200'
+                                : group === 'conectividad'
+                                  ? 'bg-sky-500/15 border-sky-400/35 text-sky-200'
+                                  : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                            }`}
+                          >
+                            {group === 'casa' && <Home className="w-3 h-3 text-purple-300" />}
+                            {group === 'conectividad' && <Wifi className="w-3 h-3 text-sky-300" />}
+                            {sub.category}
+                          </span>
+                        )}
+
                         <span className="text-zinc-400">
                           Ciclo:{' '}
                           <strong className="text-zinc-200">

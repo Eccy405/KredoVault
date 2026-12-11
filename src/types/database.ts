@@ -2,7 +2,8 @@ export type TransactionType = 'income' | 'expense';
 export type DebtStatus = 'active' | 'paid';
 export type LoanStatus = 'active' | 'paid';
 export type DebtsSubTab = 'debo' | 'me-deben';
-export type SubscriptionsSubTab = 'suscripciones' | 'casa';
+export type SubscriptionsSubTab = 'suscripciones' | 'casa' | 'conectividad';
+export type SubscriptionGroup = SubscriptionsSubTab;
 export type BillingCycle = 'monthly' | 'yearly' | 'biweekly' | 'payday';
 export type PaymentFrequency = 'biweekly' | 'monthly';
 export type ShiftRule = 'previous' | 'next';
@@ -34,9 +35,13 @@ export const INCOME_CATEGORIES = [
 
 export const SUBSCRIPTION_CATEGORIES = [
   'Casa',
-  'Suscripciones',
+  'Servicios Públicos',
   'Servicios',
+  'Combo Celular + Internet/TV',
+  'Plan Celular',
+  'Internet / TV Hogar',
   'Telefonía/Internet',
+  'Suscripciones',
   'Membresías',
   'Otros',
 ] as const;
@@ -240,10 +245,13 @@ export interface MonthlyCashflowMetrics {
   pendingDebtThisMonth: number;
   totalDebtRemaining: number;
   totalOwedToMe: number; // Suma de remaining_amount en kv_loans_given activos (NO se suma al Saldo Actual)
-  houseMonthlyTotal: number; // Compromisos activos category === 'Casa'
+  houseMonthlyTotal: number; // Grupo 'casa' (Casa y Servicios Públicos)
   housePaidThisMonth: number;
   housePendingThisMonth: number;
-  subscriptionsMonthlyTotal: number; // Suscripciones activas category !== 'Casa'
+  connectivityMonthlyTotal: number; // Grupo 'conectividad' (Telefonía, Internet y Planes)
+  connectivityPaidThisMonth: number;
+  connectivityPendingThisMonth: number;
+  subscriptionsMonthlyTotal: number; // Grupo 'suscripciones' (Recortables)
   subscriptionsPaidThisMonth: number;
   subscriptionsPendingThisMonth: number;
   categoryBreakdown: Array<{

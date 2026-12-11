@@ -1,4 +1,9 @@
-import type { BillingCycle, KvSalaryConfig, KvSubscription } from '../types/database';
+import type {
+  BillingCycle,
+  KvSalaryConfig,
+  KvSubscription,
+  SubscriptionGroup,
+} from '../types/database';
 import { getDaysUntilBillingDay, getTodayISO } from './format';
 import {
   calculateMonthlySalaryPayments,
@@ -8,6 +13,37 @@ import {
   shiftMonthKey,
   toISODate,
 } from './salary';
+
+const CASA_CATEGORY_SET = new Set<string>(['Casa', 'Servicios Públicos', 'Servicios']);
+const CONNECTIVITY_CATEGORY_SET = new Set<string>([
+  'Plan Celular',
+  'Internet / TV Hogar',
+  'Combo Celular + Internet/TV',
+  'Telefonía/Internet',
+]);
+
+/**
+ * Clasifica cualquier categoría de kv_subscriptions en uno de los 3 grupos financieros:
+ * - 'casa': Casa y Servicios Públicos (incluye valor antiguo 'Servicios')
+ * - 'conectividad': Telefonía, Internet y Planes (incluye valor antiguo 'Telefonía/Internet')
+ * - 'suscripciones': Suscripciones y Membresías recortables
+ */
+export function getSubscriptionGroup(category: string): SubscriptionGroup {
+  if (CASA_CATEGORY_SET.has(category)) return 'casa';
+  if (CONNECTIVITY_CATEGORY_SET.has(category)) return 'conectividad';
+  return 'suscripciones';
+}
+
+export function getSubscriptionGroupLabel(group: SubscriptionGroup): string {
+  switch (group) {
+    case 'casa':
+      return 'Casa y Servicios';
+    case 'conectividad':
+      return 'Telefonía / Internet';
+    case 'suscripciones':
+      return 'Suscripción';
+  }
+}
 
 export interface SubscriptionBillingInfo {
   daysUntil: number;

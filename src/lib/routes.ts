@@ -90,6 +90,8 @@ export function parseCurrentRoute(): ParsedRoute {
       const tabParam = params.get('tab');
       if (tabParam === 'casa') {
         subscriptionsSubTab = 'casa';
+      } else if (tabParam === 'conectividad') {
+        subscriptionsSubTab = 'conectividad';
       } else if (tabParam === 'suscripciones') {
         subscriptionsSubTab = 'suscripciones';
       }
