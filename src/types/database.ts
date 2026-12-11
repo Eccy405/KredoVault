@@ -89,6 +89,7 @@ export interface KvDebt {
   paid_installments: number;
   due_day: number; // 1-31
   status: DebtStatus;
+  first_payment_date: string | null; // YYYY-MM-DD (Periodo de gracia opcional)
   created_at: string;
 }
 
@@ -102,6 +103,7 @@ export interface NewKvDebtInput {
   paid_installments?: number;
   due_day: number;
   status?: DebtStatus;
+  first_payment_date?: string | null;
 }
 
 /**
@@ -116,6 +118,8 @@ export interface KvSubscription {
   billing_day: number; // 1-31
   billing_cycle: BillingCycle;
   is_active: boolean;
+  promo_amount: number | null;
+  promo_end_date: string | null; // YYYY-MM-DD
   created_at: string;
 }
 
@@ -126,6 +130,8 @@ export interface NewKvSubscriptionInput {
   billing_day: number;
   billing_cycle: BillingCycle;
   is_active?: boolean;
+  promo_amount?: number | null;
+  promo_end_date?: string | null;
 }
 
 /**

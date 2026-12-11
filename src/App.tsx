@@ -191,6 +191,7 @@ export default function App() {
     addTransaction,
     removeTransaction,
     addDebt,
+    editDebt,
     removeDebt,
     payDebtInstallment,
     addLoanGiven,
@@ -408,6 +409,7 @@ export default function App() {
                 activeSubTab={debtsSubTab}
                 onSubTabChange={(subTab) => handleNavigate('debts', { debtsSubTab: subTab })}
                 onAddDebt={addDebt}
+                onEditDebt={editDebt}
                 onPayInstallment={(debt) => payDebtInstallment(debt)}
                 onDeleteDebt={removeDebt}
                 onAddLoanGiven={addLoanGiven}

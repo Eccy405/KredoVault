@@ -18,7 +18,7 @@
 - **Salario Neto Real y Calendario de Días Hábiles (`kv_salary_config`):**
   - Separación de **Salario Básico** y **Auxilio de Transporte / No salarial** (regla laboral colombiana: Salud 4 % / Pensión 4 % y descuentos en % se calculan exclusivamente sobre el básico), cálculo automático del **Salario Neto Real**, calendario interactivo de festivos y **auto-registro mensual sin duplicados**.
 - **Deudas (`kv_debts`), Me Deben (`kv_loans_given`) & Mensualidades en 3 Grupos (`kv_subscriptions`):**
-  - Sub-pestañas en **Deudas** para separar **«Lo que debo»** de **«Me deben»**, y 3 sub-pestañas en **Mensualidades** para separar **«Suscripciones»** (recortables), **«Casa y Servicios Públicos»** (hogar) y **«Telefonía e Internet»** (planes individuales o combos hogar + celular).
+  - Sub-pestañas en **Deudas** para separar **«Lo que debo»** (con cálculo automático de cuotas y **periodo de gracia** mediante `first_payment_date`) de **«Me deben»**, y 3 sub-pestañas en **Mensualidades** (**Suscripciones**, **Casa y Servicios Públicos**, **Telefonía e Internet**) con soporte para **precio promocional temporal** (`promo_amount` + `promo_end_date`).
 - **Movimientos Rápidos (`kv_transactions`) & Exportación Excel:**
   - Registro ágil por categoría, filtros combinables y descarga **CSV compatible con Excel** (UTF-8 BOM, `;`).
 

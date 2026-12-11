@@ -12,6 +12,7 @@ import {
   Home,
   PiggyBank,
   SlidersHorizontal,
+  Tag,
   TrendingUp,
   Wallet,
   Wifi,
@@ -26,10 +27,14 @@ import {
 import { getNextUpcomingSalaryPayment } from '../lib/salary';
 import {
   getBillingCycleLabel,
+  getEffectiveSubscriptionAmount,
   getNextSubscriptionBillingInfo,
   getPaymentsPerMonth,
+  getReferenceDateForMonth,
   getSubscriptionGroup,
   getSubscriptionGroupLabel,
+  getSubscriptionPromoStatus,
+  isDebtInGracePeriod,
   isMultiPaymentCycle,
 } from '../lib/subscriptions';
 import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
@@ -124,9 +129,21 @@ export function DashboardView({
     return counts;
   }, [transactions, metrics.monthKey]);
 
+  const monthRefDate = useMemo(
+    () => getReferenceDateForMonth(metrics.monthKey),
+    [metrics.monthKey]
+  );
+
+  // Deudas activas que SÍ se cobran en el periodo seleccionado (excluye las en periodo de gracia)
   const activeDebts = useMemo(
-    () => debts.filter((d) => d.status === 'active' && d.remaining_amount > 0),
-    [debts]
+    () =>
+      debts.filter(
+        (d) =>
+          d.status === 'active' &&
+          d.remaining_amount > 0 &&
+          !isDebtInGracePeriod(d, metrics.monthKey)
+      ),
+    [debts, metrics.monthKey]
   );
   const activeHouseCommitments = useMemo(
     () => subscriptions.filter((s) => s.is_active && getSubscriptionGroup(s.category) === 'casa'),
@@ -161,12 +178,13 @@ export function DashboardView({
       const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
       if (paidCount >= expectedPayments) continue;
       const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+      const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
       candidates.push({
         kind: getSubscriptionGroup(sub.category),
         id: sub.id,
         name: sub.name,
         subtitle: `${sub.category} · ${getBillingCycleLabel(sub.billing_cycle)}`,
-        amount: sub.monthly_amount,
+        amount: effectiveAmount,
         dayOfMonth: billingInfo.dayOfMonth,
         daysUntil: billingInfo.daysUntil,
         subscription: sub,
@@ -205,6 +223,7 @@ export function DashboardView({
     paidSubCountThisMonth,
     paidDebtIdsThisMonth,
     salaryConfig,
+    monthRefDate,
   ]);
 
   const nextSalary = getNextUpcomingSalaryPayment(salaryConfig);
@@ -921,6 +940,8 @@ export function DashboardView({
                   const isFullyPaid = paidCount >= expectedPayments;
                   const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
                   const isMulti = isMultiPaymentCycle(sub.billing_cycle);
+                  const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
+                  const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
 
                   return (
                     <div
@@ -941,10 +962,21 @@ export function DashboardView({
                           </span>{' '}
                           ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
                           <span className="text-purple-300 font-medium tabular-nums">
-                            {formatCOP(sub.monthly_amount)}
+                            {formatCOP(effectiveAmount)}
                             {isMulti ? ' / pago' : ''}
                           </span>
                         </p>
+                        {promoStatus.isActive && (
+                          <p
+                            className={`inline-flex items-center gap-1 text-[10px] font-semibold mt-1 ${
+                              promoStatus.isEndingSoon ? 'text-amber-300' : 'text-emerald-300'
+                            }`}
+                          >
+                            <Tag className="w-2.5 h-2.5 shrink-0" />
+                            Promo hasta {promoStatus.endMonthLabel} · Luego{' '}
+                            {formatCOP(sub.monthly_amount, false)}
+                          </p>
+                        )}
                       </div>
                       {isFullyPaid ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
@@ -1005,6 +1037,8 @@ export function DashboardView({
                   const isFullyPaid = paidCount >= expectedPayments;
                   const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
                   const isMulti = isMultiPaymentCycle(sub.billing_cycle);
+                  const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
+                  const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
 
                   return (
                     <div
@@ -1025,10 +1059,21 @@ export function DashboardView({
                           </span>{' '}
                           ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
                           <span className="text-sky-300 font-medium tabular-nums">
-                            {formatCOP(sub.monthly_amount)}
+                            {formatCOP(effectiveAmount)}
                             {isMulti ? ' / pago' : ''}
                           </span>
                         </p>
+                        {promoStatus.isActive && (
+                          <p
+                            className={`inline-flex items-center gap-1 text-[10px] font-semibold mt-1 ${
+                              promoStatus.isEndingSoon ? 'text-amber-300' : 'text-emerald-300'
+                            }`}
+                          >
+                            <Tag className="w-2.5 h-2.5 shrink-0" />
+                            Promo hasta {promoStatus.endMonthLabel} · Luego{' '}
+                            {formatCOP(sub.monthly_amount, false)}
+                          </p>
+                        )}
                       </div>
                       {isFullyPaid ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
@@ -1201,6 +1246,8 @@ export function DashboardView({
                 const isFullyPaid = paidCount >= expectedPayments;
                 const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
                 const isMulti = isMultiPaymentCycle(sub.billing_cycle);
+                const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
+                const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
 
                 return (
                   <div
@@ -1216,11 +1263,22 @@ export function DashboardView({
                         Día{' '}
                         <span className="text-zinc-200 font-medium">{billingInfo.dayOfMonth}</span>{' '}
                         ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
-                        <span className="text-fuchsia-300 font-medium">
-                          {formatCOP(sub.monthly_amount)}
+                        <span className="text-fuchsia-300 font-medium tabular-nums">
+                          {formatCOP(effectiveAmount)}
                           {isMulti ? ' / pago' : ''}
                         </span>
                       </p>
+                      {promoStatus.isActive && (
+                        <p
+                          className={`inline-flex items-center gap-1 text-[10px] font-semibold mt-1 ${
+                            promoStatus.isEndingSoon ? 'text-amber-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          <Tag className="w-2.5 h-2.5 shrink-0" />
+                          Promo hasta {promoStatus.endMonthLabel} · Luego{' '}
+                          {formatCOP(sub.monthly_amount, false)}
+                        </p>
+                      )}
                     </div>
                     {isFullyPaid ? (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">

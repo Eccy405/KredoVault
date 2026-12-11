@@ -11,17 +11,22 @@ import {
   PlayCircle,
   Plus,
   Smartphone,
+  Tag,
   Trash2,
   Wifi,
 } from 'lucide-react';
 import { formatCOP, formatShortDate, parseCOPInput } from '../lib/format';
 import {
+  addMonthsToTodayISO,
   getBillingCycleLabel,
+  getEffectiveSubscriptionAmount,
   getNextSubscriptionBillingInfo,
   getPaymentsPerMonth,
+  getReferenceDateForMonth,
   getSubscriptionAnnualTotal,
   getSubscriptionGroup,
   getSubscriptionMonthlyTotal,
+  getSubscriptionPromoStatus,
   isMultiPaymentCycle,
 } from '../lib/subscriptions';
 import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
@@ -48,7 +53,14 @@ interface SubscriptionsViewProps {
     patch: Partial<
       Pick<
         KvSubscription,
-        'name' | 'category' | 'monthly_amount' | 'billing_day' | 'billing_cycle' | 'is_active'
+        | 'name'
+        | 'category'
+        | 'monthly_amount'
+        | 'billing_day'
+        | 'billing_cycle'
+        | 'is_active'
+        | 'promo_amount'
+        | 'promo_end_date'
       >
     >
   ) => Promise<unknown>;
@@ -77,6 +89,9 @@ export function SubscriptionsView({
   const [monthlyAmountInput, setMonthlyAmountInput] = useState('');
   const [billingDay, setBillingDay] = useState('15');
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
+  const [hasPromo, setHasPromo] = useState(false);
+  const [promoAmountInput, setPromoAmountInput] = useState('');
+  const [promoEndDate, setPromoEndDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [payingId, setPayingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -111,22 +126,27 @@ export function SubscriptionsView({
     [groupedLists]
   );
 
+  const monthRefDate = useMemo(
+    () => getReferenceDateForMonth(selectedMonth),
+    [selectedMonth]
+  );
+
   const totalMonthlyActive = useMemo(
     () =>
       visibleActive.reduce(
-        (acc, s) => acc + getSubscriptionMonthlyTotal(s, salaryConfig),
+        (acc, s) => acc + getSubscriptionMonthlyTotal(s, salaryConfig, monthRefDate),
         0
       ),
-    [visibleActive, salaryConfig]
+    [visibleActive, salaryConfig, monthRefDate]
   );
 
   const yearlyProjection = useMemo(
     () =>
       visibleActive.reduce(
-        (acc, s) => acc + getSubscriptionAnnualTotal(s, salaryConfig),
+        (acc, s) => acc + getSubscriptionAnnualTotal(s, salaryConfig, monthRefDate),
         0
       ),
-    [visibleActive, salaryConfig]
+    [visibleActive, salaryConfig, monthRefDate]
   );
 
   const paidCountBySubDesc = useMemo(() => {
@@ -174,6 +194,9 @@ export function SubscriptionsView({
     setMonthlyAmountInput('');
     setBillingDay('15');
     setBillingCycle(defaultCycle);
+    setHasPromo(false);
+    setPromoAmountInput('');
+    setPromoEndDate('');
     setShowForm(false);
   };
 
@@ -185,6 +208,9 @@ export function SubscriptionsView({
     setMonthlyAmountInput('');
     setBillingDay('15');
     setBillingCycle(defaultCycle);
+    setHasPromo(false);
+    setPromoAmountInput('');
+    setPromoEndDate('');
     setErrorMsg(null);
     setShowForm(true);
   };
@@ -196,6 +222,10 @@ export function SubscriptionsView({
     setMonthlyAmountInput(String(Math.round(sub.monthly_amount)));
     setBillingDay(String(sub.billing_day));
     setBillingCycle(sub.billing_cycle);
+    const activePromoConfigured = Boolean(sub.promo_amount && sub.promo_end_date);
+    setHasPromo(activePromoConfigured);
+    setPromoAmountInput(sub.promo_amount ? String(Math.round(sub.promo_amount)) : '');
+    setPromoEndDate(sub.promo_end_date ?? '');
     setErrorMsg(null);
     setShowForm(true);
   };
@@ -206,11 +236,21 @@ export function SubscriptionsView({
 
     const amount = parseCOPInput(monthlyAmountInput);
     const day = isFormMultiPayment ? 15 : Math.min(31, Math.max(1, Number(billingDay) || 1));
+    const parsedPromo = hasPromo ? parseCOPInput(promoAmountInput) : 0;
 
     if (!name.trim() || amount <= 0) {
       setErrorMsg('Ingresa un nombre y un monto válido en COP.');
       return;
     }
+
+    if (hasPromo && (parsedPromo <= 0 || !promoEndDate.trim())) {
+      setErrorMsg('Completa el precio promocional y la fecha límite de la promoción.');
+      return;
+    }
+
+    const promoFields = hasPromo
+      ? { promo_amount: parsedPromo, promo_end_date: promoEndDate.trim() }
+      : { promo_amount: null, promo_end_date: null };
 
     setSubmitting(true);
     try {
@@ -221,6 +261,7 @@ export function SubscriptionsView({
           monthly_amount: amount,
           billing_day: day,
           billing_cycle: billingCycle,
+          ...promoFields,
         });
         setFeedback(`"${name.trim()}" actualizado correctamente.`);
       } else {
@@ -231,6 +272,7 @@ export function SubscriptionsView({
           billing_day: day,
           billing_cycle: billingCycle,
           is_active: true,
+          ...promoFields,
         });
         setFeedback(`"${name.trim()}" guardado correctamente.`);
       }
@@ -271,9 +313,10 @@ export function SubscriptionsView({
     setErrorMsg(null);
     setPayingId(sub.id);
     try {
+      const effectiveAmount = getEffectiveSubscriptionAmount(sub);
       await onPaySubscription(sub);
       setFeedback(
-        `Pago de ${sub.name} (${formatCOP(sub.monthly_amount)}) registrado en Movimientos bajo "${sub.category}".`
+        `Pago de ${sub.name} (${formatCOP(effectiveAmount)}) registrado en Movimientos bajo "${sub.category}".`
       );
       setTimeout(() => setFeedback(null), 4500);
     } catch (err) {
@@ -583,6 +626,69 @@ export function SubscriptionsView({
             </div>
           </div>
 
+          {/* Precio Promocional Temporal */}
+          <div className="rounded-xl bg-[#0b0a12] border border-purple-500/20 p-4 space-y-3">
+            <label className="flex items-center gap-2.5 text-sm text-zinc-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hasPromo}
+                onChange={(e) => setHasPromo(e.target.checked)}
+                className="w-4 h-4 accent-purple-600"
+              />
+              Tiene precio promocional temporal
+            </label>
+
+            {hasPromo && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Precio promocional (COP) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required={hasPromo}
+                    value={promoAmountInput}
+                    onChange={(e) => setPromoAmountInput(e.target.value)}
+                    placeholder="Ej. 7900"
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                  <p className="text-[11px] text-zinc-400">
+                    {promoAmountInput
+                      ? `${formatCOP(parseCOPInput(promoAmountInput))} mientras dure la promo. `
+                      : ''}
+                    El campo superior guarda el precio normal completo al terminar.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Válido hasta (fecha) *
+                  </label>
+                  <input
+                    type="date"
+                    required={hasPromo}
+                    value={promoEndDate}
+                    onChange={(e) => setPromoEndDate(e.target.value)}
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {[3, 6, 12].map((months) => (
+                      <button
+                        key={months}
+                        type="button"
+                        onClick={() => setPromoEndDate(addMonthsToTodayISO(months))}
+                        className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#12101c] border border-purple-500/30 hover:border-purple-400 text-purple-200 cursor-pointer"
+                      >
+                        +{months} meses
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -625,8 +731,10 @@ export function SubscriptionsView({
               0;
             const isFullyPaid = paidCount >= expectedPayments;
             const isMulti = isMultiPaymentCycle(sub.billing_cycle);
-            const monthlyEquivalent = getSubscriptionMonthlyTotal(sub, salaryConfig);
-            const annualEquivalent = getSubscriptionAnnualTotal(sub, salaryConfig);
+            const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
+            const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
+            const monthlyEquivalent = getSubscriptionMonthlyTotal(sub, salaryConfig, monthRefDate);
+            const annualEquivalent = getSubscriptionAnnualTotal(sub, salaryConfig, monthRefDate);
 
             const countdownLabel =
               billingInfo.daysUntil === 0
@@ -706,6 +814,25 @@ export function SubscriptionsView({
                           </strong>
                         </span>
                       </div>
+
+                      {promoStatus.isActive && (
+                        <div
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg border ${
+                            promoStatus.isEndingSoon
+                              ? 'bg-amber-500/15 border-amber-400/45 text-amber-200'
+                              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                          }`}
+                        >
+                          <Tag className="w-3 h-3 shrink-0" />
+                          <span>
+                            Promo hasta {promoStatus.endMonthLabel} · Luego{' '}
+                            {formatCOP(sub.monthly_amount, false)}
+                            {promoStatus.isEndingSoon
+                              ? ` (${promoStatus.daysRemaining}d)`
+                              : ''}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Action Icons */}
@@ -749,7 +876,7 @@ export function SubscriptionsView({
                         {isMulti ? 'Monto por pago' : 'Cobro Mensual'}
                       </p>
                       <p className="text-sm font-bold text-purple-300 tabular-nums">
-                        {formatCOP(sub.monthly_amount)}
+                        {formatCOP(effectiveAmount)}
                         {isMulti && (
                           <span className="text-[11px] font-medium text-zinc-400"> / pago</span>
                         )}
@@ -807,8 +934,10 @@ export function SubscriptionsView({
                     {payingId === sub.id
                       ? 'Registrando pago...'
                       : isMulti
-                        ? `Registrar Pago (${formatCOP(sub.monthly_amount, false)})`
-                        : 'Registrar Pago del Mes'}
+                        ? `Registrar Pago (${formatCOP(effectiveAmount, false)})`
+                        : promoStatus.isActive
+                          ? `Registrar Pago Promo (${formatCOP(effectiveAmount, false)})`
+                          : 'Registrar Pago del Mes'}
                   </button>
                 ) : (
                   <button

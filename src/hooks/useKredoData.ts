@@ -23,7 +23,13 @@ import {
   calculateMonthlySalaryPayments,
   type ScheduledSalaryPayment,
 } from '../lib/salary';
-import { getPaymentsPerMonth, getSubscriptionGroup } from '../lib/subscriptions';
+import {
+  getEffectiveSubscriptionAmount,
+  getPaymentsPerMonth,
+  getReferenceDateForMonth,
+  getSubscriptionGroup,
+  isDebtInGracePeriod,
+} from '../lib/subscriptions';
 import {
   SUBSCRIPTION_CATEGORIES,
   type KvDebt,
@@ -252,6 +258,37 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     [userId]
   );
 
+  const editDebt = useCallback(
+    async (
+      id: string,
+      patch: Partial<
+        Pick<
+          KvDebt,
+          | 'name'
+          | 'creditor'
+          | 'total_amount'
+          | 'remaining_amount'
+          | 'monthly_payment'
+          | 'total_installments'
+          | 'paid_installments'
+          | 'due_day'
+          | 'status'
+          | 'first_payment_date'
+        >
+      >
+    ) => {
+      if (!userId) return;
+      const updated = await updateKvDebt(id, patch);
+      setDebts((prev) =>
+        prev
+          .map((d) => (d.id === id ? updated : d))
+          .sort((a, b) => a.due_day - b.due_day)
+      );
+      return updated;
+    },
+    [userId]
+  );
+
   const removeDebt = useCallback(
     async (id: string) => {
       if (!userId) return;
@@ -392,7 +429,14 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       patch: Partial<
         Pick<
           KvSubscription,
-          'name' | 'category' | 'monthly_amount' | 'billing_day' | 'billing_cycle' | 'is_active'
+          | 'name'
+          | 'category'
+          | 'monthly_amount'
+          | 'billing_day'
+          | 'billing_cycle'
+          | 'is_active'
+          | 'promo_amount'
+          | 'promo_end_date'
         >
       >
     ) => {
@@ -428,12 +472,15 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     async (subscription: KvSubscription) => {
       if (!userId || !subscription.is_active) return;
 
+      const todayISO = getTodayISO();
+      const effectiveAmount = getEffectiveSubscriptionAmount(subscription, todayISO);
+
       const createdTx = await createKvTransaction({
         type: 'expense',
         category: subscription.category,
-        amount: subscription.monthly_amount,
+        amount: effectiveAmount,
         description: getSubscriptionPaymentDescription(subscription.name),
-        date: getTodayISO(),
+        date: todayISO,
         debt_id: null,
       });
 
@@ -584,6 +631,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     const remainingPlannedDebts = debts.reduce((acc, debt) => {
       const isActive = debt.status === 'active' && debt.remaining_amount > 0;
       if (!isActive) return acc;
+      if (isDebtInGracePeriod(debt, selectedMonth)) return acc;
       if (paidDebtIdsThisMonth.has(debt.id)) return acc;
       return acc + Math.min(debt.monthly_payment, debt.remaining_amount);
     }, 0);
@@ -610,6 +658,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       paidCountBySubDesc.set(key, (paidCountBySubDesc.get(key) ?? 0) + 1);
     }
 
+    const monthRefDate = getReferenceDateForMonth(selectedMonth);
+
     const computeGroupPending = (group: 'casa' | 'conectividad' | 'suscripciones') =>
       subscriptions
         .filter((sub) => sub.is_active && getSubscriptionGroup(sub.category) === group)
@@ -618,7 +668,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
           const paidCount = paidCountBySubDesc.get(expectedDesc) ?? 0;
           const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
           const remainingPayments = Math.max(0, expectedPayments - paidCount);
-          return acc + remainingPayments * sub.monthly_amount;
+          const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
+          return acc + remainingPayments * effectiveAmount;
         }, 0);
 
     const computeGroupPaid = (group: 'casa' | 'conectividad' | 'suscripciones') =>
@@ -730,6 +781,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     addTransaction,
     removeTransaction,
     addDebt,
+    editDebt,
     removeDebt,
     payDebtInstallment,
     addLoanGiven,

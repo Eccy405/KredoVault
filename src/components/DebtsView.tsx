@@ -4,14 +4,17 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  Clock,
   CreditCard,
   HandCoins,
+  Pencil,
   Plus,
   RotateCcw,
   Trash2,
   User,
 } from 'lucide-react';
 import { formatCOP, formatShortDate, getTodayISO, parseCOPInput } from '../lib/format';
+import { addMonthsToTodayISO, isDebtInGracePeriod } from '../lib/subscriptions';
 import type {
   DebtsSubTab,
   KvDebt,
@@ -29,6 +32,24 @@ interface DebtsViewProps {
   activeSubTab: DebtsSubTab;
   onSubTabChange: (subTab: DebtsSubTab) => void;
   onAddDebt: (input: NewKvDebtInput) => Promise<unknown>;
+  onEditDebt: (
+    id: string,
+    patch: Partial<
+      Pick<
+        KvDebt,
+        | 'name'
+        | 'creditor'
+        | 'total_amount'
+        | 'remaining_amount'
+        | 'monthly_payment'
+        | 'total_installments'
+        | 'paid_installments'
+        | 'due_day'
+        | 'status'
+        | 'first_payment_date'
+      >
+    >
+  ) => Promise<unknown>;
   onPayInstallment: (debt: KvDebt) => Promise<unknown>;
   onDeleteDebt: (id: string) => Promise<void>;
   onAddLoanGiven: (
@@ -51,6 +72,7 @@ export function DebtsView({
   activeSubTab,
   onSubTabChange,
   onAddDebt,
+  onEditDebt,
   onPayInstallment,
   onDeleteDebt,
   onAddLoanGiven,
@@ -59,12 +81,14 @@ export function DebtsView({
 }: DebtsViewProps) {
   // --- Estado "Lo que debo" (kv_debts) ---
   const [showDebtForm, setShowDebtForm] = useState(false);
+  const [editingDebtId, setEditingDebtId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [creditor, setCreditor] = useState('');
   const [totalAmountInput, setTotalAmountInput] = useState('');
   const [remainingAmountInput, setRemainingAmountInput] = useState('');
   const [monthlyPaymentInput, setMonthlyPaymentInput] = useState('');
   const [dueDay, setDueDay] = useState('15');
+  const [firstPaymentDate, setFirstPaymentDate] = useState('');
   const [totalInstallments, setTotalInstallments] = useState('12');
   const [paidInstallments, setPaidInstallments] = useState('0');
   const [totalManualOverride, setTotalManualOverride] = useState(false);
@@ -141,10 +165,9 @@ export function DebtsView({
 
   const activeDebts = debts.filter((d) => d.status === 'active' && d.remaining_amount > 0);
   const totalPendingDebt = activeDebts.reduce((acc, d) => acc + d.remaining_amount, 0);
-  const totalMonthlyCommitment = activeDebts.reduce(
-    (acc, d) => acc + Math.min(d.monthly_payment, d.remaining_amount),
-    0
-  );
+  const totalMonthlyCommitment = activeDebts
+    .filter((d) => !isDebtInGracePeriod(d, selectedMonth))
+    .reduce((acc, d) => acc + Math.min(d.monthly_payment, d.remaining_amount), 0);
 
   // Métricas "Me deben"
   const activeLoans = loansGiven.filter((l) => l.status === 'active' && l.remaining_amount > 0);
@@ -157,6 +180,39 @@ export function DebtsView({
   const showToast = (msg: string) => {
     setFeedback(msg);
     setTimeout(() => setFeedback(null), 4000);
+  };
+
+  const resetDebtForm = () => {
+    setEditingDebtId(null);
+    setName('');
+    setCreditor('');
+    setTotalAmountInput('');
+    setRemainingAmountInput('');
+    setMonthlyPaymentInput('');
+    setDueDay('15');
+    setFirstPaymentDate('');
+    setTotalInstallments('12');
+    setPaidInstallments('0');
+    setTotalManualOverride(false);
+    setPaidManualOverride(false);
+    setShowDebtForm(false);
+  };
+
+  const openEditDebtForm = (debt: KvDebt) => {
+    setEditingDebtId(debt.id);
+    setName(debt.name);
+    setCreditor(debt.creditor);
+    setTotalAmountInput(String(Math.round(debt.total_amount)));
+    setRemainingAmountInput(String(Math.round(debt.remaining_amount)));
+    setMonthlyPaymentInput(String(Math.round(debt.monthly_payment)));
+    setDueDay(String(debt.due_day));
+    setFirstPaymentDate(debt.first_payment_date ?? '');
+    setTotalInstallments(String(debt.total_installments));
+    setPaidInstallments(String(debt.paid_installments));
+    setTotalManualOverride(true);
+    setPaidManualOverride(true);
+    setErrorMsg(null);
+    setShowDebtForm(true);
   };
 
   const handleDebtSubmit = async (e: FormEvent) => {
@@ -177,7 +233,7 @@ export function DebtsView({
     setSubmittingDebt(true);
     try {
       const clampedRemaining = Math.min(remaining, total);
-      await onAddDebt({
+      const payload = {
         name: name.trim(),
         creditor: creditor.trim(),
         total_amount: total,
@@ -186,20 +242,18 @@ export function DebtsView({
         total_installments: Math.max(1, Number(totalInstallments) || 1),
         paid_installments: Math.max(0, Number(paidInstallments) || 0),
         due_day: Math.min(31, Math.max(1, Number(dueDay) || 1)),
-        status: clampedRemaining <= 0 ? 'paid' : 'active',
-      });
-      setName('');
-      setCreditor('');
-      setTotalAmountInput('');
-      setRemainingAmountInput('');
-      setMonthlyPaymentInput('');
-      setDueDay('15');
-      setTotalInstallments('12');
-      setPaidInstallments('0');
-      setTotalManualOverride(false);
-      setPaidManualOverride(false);
-      setShowDebtForm(false);
-      showToast('Deuda guardada correctamente.');
+        status: (clampedRemaining <= 0 ? 'paid' : 'active') as 'active' | 'paid',
+        first_payment_date: firstPaymentDate.trim() || null,
+      };
+
+      if (editingDebtId) {
+        await onEditDebt(editingDebtId, payload);
+        showToast('Deuda actualizada correctamente.');
+      } else {
+        await onAddDebt(payload);
+        showToast('Deuda guardada correctamente.');
+      }
+      resetDebtForm();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo guardar la deuda.');
     } finally {
@@ -311,7 +365,7 @@ export function DebtsView({
         {activeSubTab === 'debo' ? (
           <button
             type="button"
-            onClick={() => setShowDebtForm((v) => !v)}
+            onClick={() => (showDebtForm ? resetDebtForm() : setShowDebtForm(true))}
             className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -414,10 +468,12 @@ export function DebtsView({
             </div>
           </div>
 
-          {/* New Debt Form */}
+          {/* New / Edit Debt Form */}
           {showDebtForm && (
             <form onSubmit={handleDebtSubmit} className="vault-card rounded-2xl p-5 space-y-4">
-              <h3 className="text-base font-semibold text-white">Registrar Deuda o Compromiso</h3>
+              <h3 className="text-base font-semibold text-white">
+                {editingDebtId ? 'Editar Deuda o Compromiso' : 'Registrar Deuda o Compromiso'}
+              </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div className="space-y-1.5">
@@ -589,6 +645,42 @@ export function DebtsView({
                     className="vault-input w-full rounded-xl px-3.5 py-2.5"
                   />
                 </div>
+
+                {/* Periodo de gracia (Fecha del primer pago) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-zinc-300">
+                      Fecha del primer pago (Periodo de gracia)
+                    </label>
+                    {firstPaymentDate && (
+                      <button
+                        type="button"
+                        onClick={() => setFirstPaymentDate('')}
+                        className="text-[10px] font-semibold text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                      >
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="date"
+                    value={firstPaymentDate}
+                    onChange={(e) => setFirstPaymentDate(e.target.value)}
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                  />
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {[1, 3, 6].map((months) => (
+                      <button
+                        key={months}
+                        type="button"
+                        onClick={() => setFirstPaymentDate(addMonthsToTodayISO(months))}
+                        className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#0b0a12] border border-purple-500/30 hover:border-purple-400 text-purple-200 cursor-pointer"
+                      >
+                        +{months} {months === 1 ? 'mes' : 'meses'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               {effectiveTotalInstallments > 0 && (
@@ -631,7 +723,7 @@ export function DebtsView({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowDebtForm(false)}
+                  onClick={resetDebtForm}
                   className="min-h-[44px] px-4 py-2 rounded-xl text-sm text-zinc-400 hover:text-white transition-colors cursor-pointer"
                 >
                   Cancelar
@@ -641,7 +733,11 @@ export function DebtsView({
                   disabled={submittingDebt}
                   className="neon-button px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
                 >
-                  {submittingDebt ? 'Guardando...' : 'Guardar Deuda'}
+                  {submittingDebt
+                    ? 'Guardando...'
+                    : editingDebtId
+                      ? 'Guardar Cambios'
+                      : 'Guardar Deuda'}
                 </button>
               </div>
             </form>
@@ -661,6 +757,7 @@ export function DebtsView({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {debts.map((debt) => {
                 const isPaidOff = debt.status === 'paid' || debt.remaining_amount <= 0;
+                const inGrace = !isPaidOff && isDebtInGracePeriod(debt, selectedMonth);
                 const paidThisMonth = paidDebtIdsThisMonth.has(debt.id);
                 const paidAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
                 const progress =
@@ -671,16 +768,24 @@ export function DebtsView({
                 return (
                   <article
                     key={debt.id}
-                    className="vault-card rounded-2xl p-5 flex flex-col justify-between gap-4"
+                    className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-4 ${
+                      inGrace ? 'border-sky-500/35' : ''
+                    }`}
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
-                        <div>
+                        <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="text-base font-bold text-white">{debt.name}</h3>
                             {isPaidOff ? (
                               <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                                 Liquidada
+                              </span>
+                            ) : inGrace ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-400/35">
+                                <Clock className="w-3 h-3 text-sky-300" />
+                                En periodo de gracia · Empieza el{' '}
+                                {formatShortDate(debt.first_payment_date!)}
                               </span>
                             ) : paidThisMonth ? (
                               <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
@@ -692,20 +797,30 @@ export function DebtsView({
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-zinc-400 mt-1 inline-flex items-center gap-1.5">
+                          <p className="text-xs text-zinc-400 inline-flex items-center gap-1.5">
                             <Building2 className="w-3.5 h-3.5 text-purple-400" />
                             {debt.creditor}
                           </p>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteDebt(debt.id)}
-                          title="Eliminar deuda"
-                          className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditDebtForm(debt)}
+                            title="Editar deuda"
+                            className="p-2 rounded-lg text-zinc-400 hover:text-purple-300 hover:bg-purple-500/10 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteDebt(debt.id)}
+                            title="Eliminar deuda"
+                            className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#0b0a12] border border-purple-500/15 p-3">

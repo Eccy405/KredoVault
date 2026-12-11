@@ -71,7 +71,7 @@ export async function fetchAllKvData(): Promise<{
     client
       .from('kv_debts')
       .select(
-        'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, created_at'
+        'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, first_payment_date, created_at'
       )
       .eq('user_id', userId)
       .order('due_day', { ascending: true }),
@@ -86,7 +86,7 @@ export async function fetchAllKvData(): Promise<{
     client
       .from('kv_subscriptions')
       .select(
-        'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, created_at'
+        'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, promo_amount, promo_end_date, created_at'
       )
       .eq('user_id', userId)
       .order('billing_day', { ascending: true }),
@@ -158,6 +158,7 @@ export async function fetchAllKvData(): Promise<{
       total_installments: Number(row.total_installments),
       paid_installments: Number(row.paid_installments),
       due_day: Number(row.due_day),
+      first_payment_date: row.first_payment_date ?? null,
     })) as KvDebt[],
     loansGiven: (loansRes.data ?? []).map((row) => ({
       ...row,
@@ -169,6 +170,8 @@ export async function fetchAllKvData(): Promise<{
       monthly_amount: Number(row.monthly_amount),
       billing_day: Number(row.billing_day),
       is_active: Boolean(row.is_active),
+      promo_amount: row.promo_amount != null ? Number(row.promo_amount) : null,
+      promo_end_date: row.promo_end_date ?? null,
     })) as KvSubscription[],
     savingsGoals: (goalRes.data ?? []).map((row) => ({
       ...row,
@@ -237,9 +240,10 @@ export async function createKvDebt(input: NewKvDebtInput): Promise<KvDebt> {
       paid_installments: input.paid_installments ?? 0,
       due_day: input.due_day,
       status,
+      first_payment_date: input.first_payment_date?.trim() || null,
     })
     .select(
-      'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, created_at'
+      'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, first_payment_date, created_at'
     )
     .single();
 
@@ -252,6 +256,7 @@ export async function createKvDebt(input: NewKvDebtInput): Promise<KvDebt> {
     total_installments: Number(data.total_installments),
     paid_installments: Number(data.paid_installments),
     due_day: Number(data.due_day),
+    first_payment_date: data.first_payment_date ?? null,
   } as KvDebt;
 }
 
@@ -269,6 +274,7 @@ export async function updateKvDebt(
       | 'paid_installments'
       | 'due_day'
       | 'status'
+      | 'first_payment_date'
     >
   >
 ): Promise<KvDebt> {
@@ -281,7 +287,7 @@ export async function updateKvDebt(
     .eq('id', id)
     .eq('user_id', userId)
     .select(
-      'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, created_at'
+      'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, first_payment_date, created_at'
     )
     .single();
 
@@ -294,6 +300,7 @@ export async function updateKvDebt(
     total_installments: Number(data.total_installments),
     paid_installments: Number(data.paid_installments),
     due_day: Number(data.due_day),
+    first_payment_date: data.first_payment_date ?? null,
   } as KvDebt;
 }
 
@@ -326,9 +333,14 @@ export async function createKvSubscription(
       billing_day: input.billing_day,
       billing_cycle: input.billing_cycle,
       is_active: input.is_active ?? true,
+      promo_amount:
+        input.promo_amount != null && input.promo_amount > 0
+          ? Math.round(input.promo_amount)
+          : null,
+      promo_end_date: input.promo_end_date?.trim() || null,
     })
     .select(
-      'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, created_at'
+      'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, promo_amount, promo_end_date, created_at'
     )
     .single();
 
@@ -338,6 +350,8 @@ export async function createKvSubscription(
     monthly_amount: Number(data.monthly_amount),
     billing_day: Number(data.billing_day),
     is_active: Boolean(data.is_active),
+    promo_amount: data.promo_amount != null ? Number(data.promo_amount) : null,
+    promo_end_date: data.promo_end_date ?? null,
   } as KvSubscription;
 }
 
@@ -346,7 +360,14 @@ export async function updateKvSubscription(
   patch: Partial<
     Pick<
       KvSubscription,
-      'name' | 'category' | 'monthly_amount' | 'billing_day' | 'billing_cycle' | 'is_active'
+      | 'name'
+      | 'category'
+      | 'monthly_amount'
+      | 'billing_day'
+      | 'billing_cycle'
+      | 'is_active'
+      | 'promo_amount'
+      | 'promo_end_date'
     >
   >
 ): Promise<KvSubscription> {
@@ -359,7 +380,7 @@ export async function updateKvSubscription(
     .eq('id', id)
     .eq('user_id', userId)
     .select(
-      'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, created_at'
+      'id, user_id, name, category, monthly_amount, billing_day, billing_cycle, is_active, promo_amount, promo_end_date, created_at'
     )
     .single();
 
@@ -369,6 +390,8 @@ export async function updateKvSubscription(
     monthly_amount: Number(data.monthly_amount),
     billing_day: Number(data.billing_day),
     is_active: Boolean(data.is_active),
+    promo_amount: data.promo_amount != null ? Number(data.promo_amount) : null,
+    promo_end_date: data.promo_end_date ?? null,
   } as KvSubscription;
 }
 

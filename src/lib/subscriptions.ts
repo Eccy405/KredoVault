@@ -1,10 +1,11 @@
 import type {
   BillingCycle,
+  KvDebt,
   KvSalaryConfig,
   KvSubscription,
   SubscriptionGroup,
 } from '../types/database';
-import { getDaysUntilBillingDay, getTodayISO } from './format';
+import { getCurrentMonthKey, getDaysUntilBillingDay, getTodayISO } from './format';
 import {
   calculateMonthlySalaryPayments,
   DEFAULT_SALARY_CONFIG,
@@ -88,18 +89,103 @@ export function getPaymentsPerMonth(
   return 1;
 }
 
-export function getSubscriptionMonthlyTotal(
-  sub: Pick<KvSubscription, 'monthly_amount' | 'billing_cycle'>,
-  salaryConfig?: KvSalaryConfig | null
+export interface SubscriptionPromoStatus {
+  isActive: boolean;
+  daysRemaining: number;
+  isEndingSoon: boolean;
+  endMonthLabel: string;
+}
+
+/**
+ * Determina si una deuda activa está en periodo de gracia para el mes seleccionado ('YYYY-MM').
+ */
+export function isDebtInGracePeriod(
+  debt: Pick<KvDebt, 'first_payment_date'>,
+  monthKey: string
+): boolean {
+  if (!debt.first_payment_date) return false;
+  return debt.first_payment_date.slice(0, 7) > monthKey;
+}
+
+/**
+ * Retorna la fecha de referencia ('YYYY-MM-DD') para evaluar promociones en un mes dado:
+ * - Si es el mes actual, usa la fecha de hoy.
+ * - Si es otro mes (pasado o futuro), usa el primer día de ese mes.
+ */
+export function getReferenceDateForMonth(monthKey: string): string {
+  return monthKey === getCurrentMonthKey() ? getTodayISO() : `${monthKey}-01`;
+}
+
+/**
+ * Helper central de precio efectivo de suscripción:
+ * Devuelve promo_amount si la promoción está vigente en referenceDate (referenceDate <= promo_end_date),
+ * de lo contrario devuelve automáticamente monthly_amount (precio normal completo).
+ */
+export function getEffectiveSubscriptionAmount(
+  sub: Pick<KvSubscription, 'monthly_amount' | 'promo_amount' | 'promo_end_date'>,
+  referenceDate: string = getTodayISO()
 ): number {
-  return sub.monthly_amount * getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+  if (
+    sub.promo_amount != null &&
+    sub.promo_amount > 0 &&
+    sub.promo_end_date &&
+    referenceDate <= sub.promo_end_date
+  ) {
+    return sub.promo_amount;
+  }
+  return sub.monthly_amount;
+}
+
+export function getSubscriptionPromoStatus(
+  sub: Pick<KvSubscription, 'promo_amount' | 'promo_end_date'>,
+  referenceDate: string = getTodayISO()
+): SubscriptionPromoStatus {
+  if (!sub.promo_amount || sub.promo_amount <= 0 || !sub.promo_end_date) {
+    return { isActive: false, daysRemaining: 0, isEndingSoon: false, endMonthLabel: '' };
+  }
+
+  const isActive = referenceDate <= sub.promo_end_date;
+  const refDateObj = parseLocalDate(referenceDate);
+  const endDateObj = parseLocalDate(sub.promo_end_date);
+  const daysRemaining = Math.max(
+    0,
+    Math.round((endDateObj.getTime() - refDateObj.getTime()) / (1000 * 60 * 60 * 24))
+  );
+
+  const rawLabel = new Intl.DateTimeFormat('es-CO', {
+    month: 'short',
+    year: 'numeric',
+  }).format(endDateObj);
+
+  return {
+    isActive,
+    daysRemaining,
+    isEndingSoon: isActive && daysRemaining <= 30,
+    endMonthLabel: rawLabel,
+  };
+}
+
+export function addMonthsToTodayISO(monthsToAdd: number): string {
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth() + monthsToAdd, now.getDate());
+  return toISODate(target);
+}
+
+export function getSubscriptionMonthlyTotal(
+  sub: Pick<KvSubscription, 'monthly_amount' | 'billing_cycle' | 'promo_amount' | 'promo_end_date'>,
+  salaryConfig?: KvSalaryConfig | null,
+  referenceDate: string = getTodayISO()
+): number {
+  const effective = getEffectiveSubscriptionAmount(sub, referenceDate);
+  return effective * getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
 }
 
 export function getSubscriptionAnnualTotal(
-  sub: Pick<KvSubscription, 'monthly_amount' | 'billing_cycle'>,
-  salaryConfig?: KvSalaryConfig | null
+  sub: Pick<KvSubscription, 'monthly_amount' | 'billing_cycle' | 'promo_amount' | 'promo_end_date'>,
+  salaryConfig?: KvSalaryConfig | null,
+  referenceDate: string = getTodayISO()
 ): number {
-  return getSubscriptionMonthlyTotal(sub, salaryConfig) * 12;
+  return getSubscriptionMonthlyTotal(sub, salaryConfig, referenceDate) * 12;
 }
 
 /**
