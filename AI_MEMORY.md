@@ -124,3 +124,6 @@ KredoVault/
   - Creado mapeador de rutas `src/lib/routes.ts` y sincronización con `window.history.pushState` / `replaceState` y `popstate` en `src/App.tsx` para todas las secciones: `/dashboard` (defecto desde `/`), `/deudas`, `/mensualidades`, `/salario`, `/movimientos` (con query params opcionales `?type=...&category=...`) y `/ahorros`.
   - Estado inicial leído sincrónicamente desde `window.location` para evitar parpadeos o redirecciones forzadas al Dashboard al recargar (F5) o durante la verificación de sesión de Supabase Auth, y soporte completo de botones/gestos Atrás y Adelante en PC y PWA móvil.
   - Verificada la regla de reescritura SPA en `vercel.json` (`/((?!assets/|icons/|manifest\.webmanifest|sw\.js).*)` → `/index.html`) para recargas directas sin errores 404.
+- **[v1.8 — Cálculo Automático de Cuotas en Formulario de Deudas (`DebtsView.tsx`)]**
+  - Cálculo en tiempo real de `Total de cuotas` (`Math.ceil(montoTotal / cuotaMensual)`) y `Cuotas ya pagadas` (`Math.floor((montoTotal - saldoPendiente) / cuotaMensual)`, asumiendo `0` si el saldo pendiente está vacío) al ingresar montos en el formulario de deudas.
+  - Soporte de edición manual opcional (override) con etiqueta *«Calculado automáticamente»*, botón *«Recalcular»* y barra resumen en vivo con cuotas totales, pagadas y faltantes.

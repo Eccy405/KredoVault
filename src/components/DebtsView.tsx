@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Building2,
   Calendar,
   CheckCircle2,
   CreditCard,
   Plus,
+  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { formatCOP, parseCOPInput } from '../lib/format';
@@ -36,10 +37,47 @@ export function DebtsView({
   const [dueDay, setDueDay] = useState('15');
   const [totalInstallments, setTotalInstallments] = useState('12');
   const [paidInstallments, setPaidInstallments] = useState('0');
+  const [totalManualOverride, setTotalManualOverride] = useState(false);
+  const [paidManualOverride, setPaidManualOverride] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [payingId, setPayingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Cálculo automático en tiempo real de Total de cuotas y Cuotas ya pagadas
+  const autoInstallments = useMemo(() => {
+    const montoTotal = parseCOPInput(totalAmountInput);
+    const cuotaMensual = parseCOPInput(monthlyPaymentInput);
+    if (montoTotal <= 0 || cuotaMensual <= 0) {
+      return null;
+    }
+    const autoTotal = Math.max(1, Math.ceil(montoTotal / cuotaMensual));
+    const hasRemaining = remainingAmountInput.trim() !== '';
+    const saldoPendiente = hasRemaining ? parseCOPInput(remainingAmountInput) : montoTotal;
+    const autoPaid =
+      !hasRemaining || saldoPendiente > montoTotal
+        ? 0
+        : Math.max(0, Math.min(autoTotal, Math.floor((montoTotal - saldoPendiente) / cuotaMensual)));
+
+    return { autoTotal, autoPaid };
+  }, [totalAmountInput, remainingAmountInput, monthlyPaymentInput]);
+
+  useEffect(() => {
+    if (!autoInstallments) return;
+    if (!totalManualOverride) {
+      setTotalInstallments(String(autoInstallments.autoTotal));
+    }
+    if (!paidManualOverride) {
+      setPaidInstallments(String(autoInstallments.autoPaid));
+    }
+  }, [autoInstallments, totalManualOverride, paidManualOverride]);
+
+  const effectiveTotalInstallments = Math.max(0, Number(totalInstallments) || 0);
+  const effectivePaidInstallments = Math.max(0, Number(paidInstallments) || 0);
+  const remainingInstallmentsCount = Math.max(
+    0,
+    effectiveTotalInstallments - effectivePaidInstallments
+  );
 
   const paidDebtIdsThisMonth = new Set(
     transactions
@@ -93,6 +131,8 @@ export function DebtsView({
       setDueDay('15');
       setTotalInstallments('12');
       setPaidInstallments('0');
+      setTotalManualOverride(false);
+      setPaidManualOverride(false);
       setShowForm(false);
       setFeedback('Deuda guardada en Supabase (kv_debts).');
       setTimeout(() => setFeedback(null), 3500);
@@ -277,7 +317,27 @@ export function DebtsView({
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Total de cuotas</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-zinc-300">Total de cuotas</label>
+                {autoInstallments && !totalManualOverride && (
+                  <span className="text-[10px] font-medium text-purple-300">
+                    Calculado automáticamente
+                  </span>
+                )}
+                {autoInstallments && totalManualOverride && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTotalManualOverride(false);
+                      setTotalInstallments(String(autoInstallments.autoTotal));
+                    }}
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Recalcular
+                  </button>
+                )}
+              </div>
               <input
                 type="number"
                 inputMode="numeric"
@@ -285,24 +345,87 @@ export function DebtsView({
                 max={360}
                 required
                 value={totalInstallments}
-                onChange={(e) => setTotalInstallments(e.target.value)}
+                onChange={(e) => {
+                  setTotalManualOverride(true);
+                  setTotalInstallments(e.target.value);
+                }}
                 className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Cuotas ya pagadas</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-zinc-300">Cuotas ya pagadas</label>
+                {autoInstallments && !paidManualOverride && (
+                  <span className="text-[10px] font-medium text-purple-300">
+                    Calculado automáticamente
+                  </span>
+                )}
+                {autoInstallments && paidManualOverride && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaidManualOverride(false);
+                      setPaidInstallments(String(autoInstallments.autoPaid));
+                    }}
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Recalcular
+                  </button>
+                )}
+              </div>
               <input
                 type="number"
                 inputMode="numeric"
                 min={0}
                 max={360}
                 value={paidInstallments}
-                onChange={(e) => setPaidInstallments(e.target.value)}
+                onChange={(e) => {
+                  setPaidManualOverride(true);
+                  setPaidInstallments(e.target.value);
+                }}
                 className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
             </div>
           </div>
+
+          {effectiveTotalInstallments > 0 && (
+            <div className="rounded-xl bg-[#0b0a12] border border-purple-500/20 px-3.5 py-2.5 text-xs text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong className="text-white">{effectiveTotalInstallments}</strong>{' '}
+                {effectiveTotalInstallments === 1 ? 'cuota total' : 'cuotas totales'} ·{' '}
+                <strong className="text-emerald-400">{effectivePaidInstallments}</strong>{' '}
+                {effectivePaidInstallments === 1 ? 'pagada' : 'pagadas'} ·{' '}
+                {remainingInstallmentsCount > 0 ? (
+                  <>
+                    Te faltan{' '}
+                    <strong className="text-purple-300">
+                      {remainingInstallmentsCount}{' '}
+                      {remainingInstallmentsCount === 1 ? 'cuota' : 'cuotas'}
+                    </strong>
+                  </>
+                ) : (
+                  <strong className="text-emerald-400">Cuotas completadas</strong>
+                )}
+              </span>
+              {(totalManualOverride || paidManualOverride) && autoInstallments && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTotalManualOverride(false);
+                    setPaidManualOverride(false);
+                    setTotalInstallments(String(autoInstallments.autoTotal));
+                    setPaidInstallments(String(autoInstallments.autoPaid));
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Restaurar cálculo automático
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button
