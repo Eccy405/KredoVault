@@ -1,0 +1,123 @@
+import type { Transaction } from '../types/database';
+
+/**
+ * Formatea un valor numérico en formato colombiano estándar:
+ * Ej: 150000 -> "$ 150.000 COP"
+ * Ej: -45000 -> "-$ 45.000 COP"
+ */
+export function formatCOP(amount: number, includeCurrency = true): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  const isNegative = safe < 0;
+  const formatted = Math.abs(safe)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
+  const sign = isNegative ? '-' : '';
+  return includeCurrency ? `${sign}$ ${formatted} COP` : `${sign}$ ${formatted}`;
+}
+
+/**
+ * Limpia un string ingresado por el usuario ("150.000", "$ 150,000") a número entero positivo.
+ */
+export function parseCOPInput(value: string): number {
+  const cleaned = value.replace(/[^\d]/g, '');
+  if (!cleaned) return 0;
+  const parsed = Number.parseInt(cleaned, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Retorna la fecha local actual en formato YYYY-MM-DD.
+ */
+export function getTodayISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Retorna la clave de mes actual en formato YYYY-MM.
+ */
+export function getCurrentMonthKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+/**
+ * Convierte "2026-12" en "Diciembre 2026".
+ */
+export function formatMonthLabel(monthKey: string): string {
+  const [yearStr, monthStr] = monthKey.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  if (!year || !month) return monthKey;
+
+  const date = new Date(year, month - 1, 1);
+  const label = new Intl.DateTimeFormat('es-CO', {
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
+
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+/**
+ * Formatea una fecha YYYY-MM-DD a "11 dic 2026".
+ */
+export function formatShortDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const date = new Date(y, m - 1, d);
+  return new Intl.DateTimeFormat('es-CO', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
+/**
+ * Genera y descarga un archivo CSV compatible con Microsoft Excel (UTF-8 con BOM y separador ';').
+ */
+export function exportTransactionsToExcelCSV(
+  transactions: Transaction[],
+  filenamePrefix = 'kredovault-movimientos'
+): void {
+  const headers = ['Fecha', 'Tipo', 'Categoría', 'Descripción', 'Monto (COP)', 'Formato COP'];
+
+  const escapeCell = (val: string | number): string => {
+    const str = String(val ?? '');
+    if (str.includes(';') || str.includes('"') || str.includes('\n')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const rows = transactions.map((tx) => [
+    tx.date,
+    tx.type === 'income' ? 'Ingreso' : 'Egreso',
+    tx.category,
+    tx.description || '-',
+    tx.type === 'income' ? Math.round(tx.amount) : -Math.round(tx.amount),
+    formatCOP(tx.type === 'income' ? tx.amount : -tx.amount),
+  ]);
+
+  const csvContent =
+    '\uFEFF' +
+    [headers, ...rows]
+      .map((row) => row.map(escapeCell).join(';'))
+      .join('\r\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${filenamePrefix}-${getTodayISO()}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
