@@ -1,36 +1,35 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  createDebtRecord,
-  createSavingsGoalRecord,
-  createTransactionRecord,
-  deleteDebtRecord,
-  deleteSavingsGoalRecord,
-  deleteTransactionRecord,
-  fetchAllData,
-  updateDebtRecord,
-  updateSavingsGoalRecord,
+  createKvDebt,
+  createKvSavingsGoal,
+  createKvTransaction,
+  deleteKvDebt,
+  deleteKvSavingsGoal,
+  deleteKvTransaction,
+  fetchAllKvData,
+  updateKvDebt,
+  updateKvSavingsGoal,
 } from '../lib/storage';
 import { getTodayISO } from '../lib/format';
 import type {
-  Debt,
+  KvDebt,
+  KvSavingsGoal,
+  KvTransaction,
   MonthlyCashflowMetrics,
-  NewDebtInput,
-  NewSavingsGoalInput,
-  NewTransactionInput,
-  SavingsGoal,
-  Transaction,
+  NewKvDebtInput,
+  NewKvSavingsGoalInput,
+  NewKvTransactionInput,
 } from '../types/database';
 
 interface UseKredoDataParams {
   userId: string | null;
-  isDemo: boolean;
   selectedMonth: string; // YYYY-MM
 }
 
-export function useKredoData({ userId, isDemo, selectedMonth }: UseKredoDataParams) {
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [debts, setDebts] = useState<Debt[]>([]);
-  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
+export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
+  const [transactions, setTransactions] = useState<KvTransaction[]>([]);
+  const [debts, setDebts] = useState<KvDebt[]>([]);
+  const [savingsGoals, setSavingsGoals] = useState<KvSavingsGoal[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,108 +45,97 @@ export function useKredoData({ userId, isDemo, selectedMonth }: UseKredoDataPara
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchAllData(userId, isDemo);
+      const data = await fetchAllKvData();
       setTransactions(data.transactions);
       setDebts(data.debts);
       setSavingsGoals(data.savingsGoals);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Error cargando los datos de KredoVault';
+      const message =
+        err instanceof Error ? err.message : 'Error cargando los datos desde Supabase';
       setError(message);
     } finally {
       setLoading(false);
     }
-  }, [userId, isDemo]);
+  }, [userId]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   const addTransaction = useCallback(
-    async (input: NewTransactionInput) => {
+    async (input: NewKvTransactionInput) => {
       if (!userId) return;
-      const created = await createTransactionRecord(userId, input, isDemo);
+      const created = await createKvTransaction(input);
       setTransactions((prev) =>
         [created, ...prev].sort((a, b) => b.date.localeCompare(a.date))
       );
       return created;
     },
-    [userId, isDemo]
+    [userId]
   );
 
   const removeTransaction = useCallback(
     async (id: string) => {
       if (!userId) return;
-      await deleteTransactionRecord(userId, id, isDemo);
+      await deleteKvTransaction(id);
       setTransactions((prev) => prev.filter((t) => t.id !== id));
     },
-    [userId, isDemo]
+    [userId]
   );
 
   const addDebt = useCallback(
-    async (input: NewDebtInput) => {
+    async (input: NewKvDebtInput) => {
       if (!userId) return;
-      const created = await createDebtRecord(userId, input, isDemo);
+      const created = await createKvDebt(input);
       setDebts((prev) => [...prev, created].sort((a, b) => a.due_day - b.due_day));
       return created;
     },
-    [userId, isDemo]
+    [userId]
   );
 
   const removeDebt = useCallback(
     async (id: string) => {
       if (!userId) return;
-      await deleteDebtRecord(userId, id, isDemo);
+      await deleteKvDebt(id);
       setDebts((prev) => prev.filter((d) => d.id !== id));
     },
-    [userId, isDemo]
+    [userId]
   );
 
   /**
-   * Registra el pago de una cuota de deuda:
-   * 1. Descuenta el monto del saldo pendiente (si no es recurrente indefinida).
-   * 2. Incrementa paid_installments.
-   * 3. Crea automáticamente el movimiento de egreso en categoría 'Deudas'.
+   * Registra el pago de una cuota en public.kv_debts:
+   * 1. Calcula el monto efectivo (min(monthly_payment, remaining_amount)).
+   * 2. Actualiza remaining_amount, paid_installments y status ('paid' si remaining_amount <= 0).
+   * 3. Inserta automáticamente el movimiento de egreso en public.kv_transactions vinculando debt_id.
    */
   const payDebtInstallment = useCallback(
-    async (debt: Debt, customAmount?: number) => {
-      if (!userId) return;
-      const effectiveAmount = customAmount && customAmount > 0
-        ? debt.is_recurring
-          ? customAmount
-          : Math.min(customAmount, debt.remaining_amount)
-        : debt.is_recurring
-          ? debt.monthly_payment
-          : Math.min(debt.monthly_payment, debt.remaining_amount);
+    async (debt: KvDebt, customAmount?: number) => {
+      if (!userId || debt.status === 'paid' || debt.remaining_amount <= 0) return;
+
+      const requestedAmount =
+        customAmount && customAmount > 0 ? customAmount : debt.monthly_payment;
+      const effectiveAmount = Math.min(requestedAmount, debt.remaining_amount);
 
       if (effectiveAmount <= 0) return;
 
-      const nextRemaining = debt.is_recurring
-        ? debt.remaining_amount
-        : Math.max(0, debt.remaining_amount - effectiveAmount);
+      const nextRemaining = Math.max(0, debt.remaining_amount - effectiveAmount);
       const nextPaidInstallments = debt.paid_installments + 1;
+      const nextStatus = nextRemaining <= 0 ? 'paid' : 'active';
 
-      const updatedDebt = await updateDebtRecord(
-        userId,
-        debt.id,
-        {
-          remaining_amount: nextRemaining,
-          paid_installments: nextPaidInstallments,
-        },
-        isDemo
-      );
+      const updatedDebt = await updateKvDebt(debt.id, {
+        remaining_amount: nextRemaining,
+        paid_installments: nextPaidInstallments,
+        status: nextStatus,
+      });
 
-      const createdTx = await createTransactionRecord(
-        userId,
-        {
-          type: 'expense',
-          category: 'Deudas',
-          amount: effectiveAmount,
-          description: `Cuota #${nextPaidInstallments} - ${debt.name}`,
-          date: getTodayISO(),
-          debt_id: debt.id,
-        },
-        isDemo
-      );
+      const createdTx = await createKvTransaction({
+        type: 'expense',
+        category: 'Deudas',
+        amount: effectiveAmount,
+        description: `Cuota #${nextPaidInstallments} - ${debt.name} (${debt.creditor})`,
+        date: getTodayISO(),
+        debt_id: debt.id,
+      });
 
       setDebts((prev) => prev.map((d) => (d.id === debt.id ? updatedDebt : d)));
       setTransactions((prev) =>
@@ -156,54 +144,48 @@ export function useKredoData({ userId, isDemo, selectedMonth }: UseKredoDataPara
 
       return { updatedDebt, createdTx };
     },
-    [userId, isDemo]
+    [userId]
   );
 
   const addSavingsGoal = useCallback(
-    async (input: NewSavingsGoalInput) => {
+    async (input: NewKvSavingsGoalInput) => {
       if (!userId) return;
-      const created = await createSavingsGoalRecord(userId, input, isDemo);
+      const created = await createKvSavingsGoal(input);
       setSavingsGoals((prev) => [created, ...prev]);
       return created;
     },
-    [userId, isDemo]
+    [userId]
   );
 
   const removeSavingsGoal = useCallback(
     async (id: string) => {
       if (!userId) return;
-      await deleteSavingsGoalRecord(userId, id, isDemo);
+      await deleteKvSavingsGoal(id);
       setSavingsGoals((prev) => prev.filter((g) => g.id !== id));
     },
-    [userId, isDemo]
+    [userId]
   );
 
   const contributeToGoal = useCallback(
-    async (goal: SavingsGoal, amount: number, registerExpense: boolean) => {
+    async (goal: KvSavingsGoal, amount: number, registerExpense: boolean) => {
       if (!userId || amount <= 0) return;
-      const nextSaved = goal.saved_amount + amount;
-      const updatedGoal = await updateSavingsGoalRecord(
-        userId,
-        goal.id,
-        { saved_amount: nextSaved },
-        isDemo
-      );
+
+      const nextCurrent = goal.current_amount + amount;
+      const updatedGoal = await updateKvSavingsGoal(goal.id, {
+        current_amount: nextCurrent,
+      });
 
       setSavingsGoals((prev) => prev.map((g) => (g.id === goal.id ? updatedGoal : g)));
 
       if (registerExpense) {
-        const createdTx = await createTransactionRecord(
-          userId,
-          {
-            type: 'expense',
-            category: 'Ahorro Hardware',
-            amount,
-            description: `Abono meta PC: ${goal.component_name}`,
-            date: getTodayISO(),
-            goal_id: goal.id,
-          },
-          isDemo
-        );
+        const createdTx = await createKvTransaction({
+          type: 'expense',
+          category: 'Ahorro Hardware',
+          amount,
+          description: `Abono meta PC: ${goal.title}`,
+          date: getTodayISO(),
+          debt_id: null,
+        });
         setTransactions((prev) =>
           [createdTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
         );
@@ -211,7 +193,7 @@ export function useKredoData({ userId, isDemo, selectedMonth }: UseKredoDataPara
 
       return updatedGoal;
     },
-    [userId, isDemo]
+    [userId]
   );
 
   const metrics: MonthlyCashflowMetrics = useMemo(() => {
@@ -221,7 +203,7 @@ export function useKredoData({ userId, isDemo, selectedMonth }: UseKredoDataPara
       .filter((tx) => tx.type === 'income')
       .reduce((acc, tx) => acc + tx.amount, 0);
 
-    const isDebtTx = (tx: Transaction) =>
+    const isDebtTx = (tx: KvTransaction) =>
       tx.type === 'expense' && (tx.category === 'Deudas' || tx.debt_id !== null);
 
     const variableExpenses = monthTx
@@ -237,13 +219,10 @@ export function useKredoData({ userId, isDemo, selectedMonth }: UseKredoDataPara
     );
 
     const remainingPlannedDebts = debts.reduce((acc, debt) => {
-      const active = debt.is_recurring || debt.remaining_amount > 0;
-      if (!active) return acc;
+      const isActive = debt.status === 'active' && debt.remaining_amount > 0;
+      if (!isActive) return acc;
       if (paidDebtIdsThisMonth.has(debt.id)) return acc;
-      const dueAmount = debt.is_recurring
-        ? debt.monthly_payment
-        : Math.min(debt.monthly_payment, debt.remaining_amount);
-      return acc + dueAmount;
+      return acc + Math.min(debt.monthly_payment, debt.remaining_amount);
     }, 0);
 
     const fixedDebtCommitment = paidDebtThisMonth + remainingPlannedDebts;

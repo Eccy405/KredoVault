@@ -1,25 +1,22 @@
 import { useState, type FormEvent } from 'react';
-import { CheckCircle2, Cpu, PiggyBank, Plus, Sparkles, Trash2 } from 'lucide-react';
-import { formatCOP, parseCOPInput } from '../lib/format';
 import {
-  HARDWARE_CATEGORIES,
-  type HardwarePriority,
-  type NewSavingsGoalInput,
-  type SavingsGoal,
-} from '../types/database';
+  CheckCircle2,
+  Cpu,
+  ExternalLink,
+  PiggyBank,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { formatCOP, parseCOPInput } from '../lib/format';
+import type { KvSavingsGoal, NewKvSavingsGoalInput } from '../types/database';
 
 interface HardwareVaultViewProps {
-  goals: SavingsGoal[];
-  onAddGoal: (input: NewSavingsGoalInput) => Promise<unknown>;
-  onContribute: (goal: SavingsGoal, amount: number, registerExpense: boolean) => Promise<unknown>;
+  goals: KvSavingsGoal[];
+  onAddGoal: (input: NewKvSavingsGoalInput) => Promise<unknown>;
+  onContribute: (goal: KvSavingsGoal, amount: number, registerExpense: boolean) => Promise<unknown>;
   onDeleteGoal: (id: string) => Promise<void>;
 }
-
-const PRIORITY_STYLES: Record<HardwarePriority, string> = {
-  alta: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
-  media: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
-  baja: 'bg-zinc-800 text-zinc-300 border-zinc-700',
-};
 
 export function HardwareVaultView({
   goals,
@@ -28,12 +25,10 @@ export function HardwareVaultView({
   onDeleteGoal,
 }: HardwareVaultViewProps) {
   const [showForm, setShowForm] = useState(false);
-  const [componentName, setComponentName] = useState('');
-  const [category, setCategory] = useState<string>(HARDWARE_CATEGORIES[0]);
+  const [title, setTitle] = useState('');
   const [targetInput, setTargetInput] = useState('');
-  const [savedInput, setSavedInput] = useState('');
-  const [priority, setPriority] = useState<HardwarePriority>('alta');
-  const [notes, setNotes] = useState('');
+  const [currentInput, setCurrentInput] = useState('');
+  const [referenceUrl, setReferenceUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Quick contribution state per goal
@@ -42,56 +37,61 @@ export function HardwareVaultView({
   const [registerAsExpense, setRegisterAsExpense] = useState(true);
   const [contributing, setContributing] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const totalTarget = goals.reduce((acc, g) => acc + g.target_amount, 0);
-  const totalSaved = goals.reduce((acc, g) => acc + g.saved_amount, 0);
+  const totalSaved = goals.reduce((acc, g) => acc + g.current_amount, 0);
   const totalRemaining = Math.max(0, totalTarget - totalSaved);
   const globalProgress =
     totalTarget > 0 ? Math.min(100, Math.round((totalSaved / totalTarget) * 100)) : 0;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     const target = parseCOPInput(targetInput);
-    const saved = parseCOPInput(savedInput);
-    if (!componentName.trim() || target <= 0) return;
+    const current = parseCOPInput(currentInput);
+    if (!title.trim() || target <= 0) return;
 
     setSubmitting(true);
     try {
       await onAddGoal({
-        component_name: componentName.trim(),
-        category,
+        title: title.trim(),
         target_amount: target,
-        saved_amount: saved,
-        priority,
-        notes: notes.trim() || undefined,
+        current_amount: current,
+        reference_url: referenceUrl.trim() || null,
       });
-      setComponentName('');
+      setTitle('');
       setTargetInput('');
-      setSavedInput('');
-      setNotes('');
+      setCurrentInput('');
+      setReferenceUrl('');
       setShowForm(false);
-      setFeedback('Meta de hardware agregada a tu Alcancía.');
+      setFeedback('Meta de hardware guardada en Supabase (kv_savings_goals).');
       setTimeout(() => setFeedback(null), 3500);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo guardar la meta.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleContribute = async (goal: SavingsGoal) => {
+  const handleContribute = async (goal: KvSavingsGoal) => {
     const amount = parseCOPInput(contributionInput);
     if (amount <= 0) return;
 
+    setErrorMsg(null);
     setContributing(true);
     try {
       await onContribute(goal, amount, registerAsExpense);
       setContributionInput('');
       setActiveGoalId(null);
       setFeedback(
-        `Abono de ${formatCOP(amount)} sumado a ${goal.component_name}${
+        `Abono de ${formatCOP(amount)} sumado a ${goal.title}${
           registerAsExpense ? ' y registrado en Ahorro Hardware.' : '.'
         }`
       );
       setTimeout(() => setFeedback(null), 4000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el abono.');
     } finally {
       setContributing(false);
     }
@@ -155,50 +155,28 @@ export function HardwareVaultView({
         </div>
       )}
 
+      {errorMsg && (
+        <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-4 py-3 text-sm text-rose-300">
+          {errorMsg}
+        </div>
+      )}
+
       {/* New Goal Form */}
       {showForm && (
         <form onSubmit={handleSubmit} className="vault-card rounded-2xl p-5 space-y-4">
           <h3 className="text-base font-semibold text-white">Agregar Componente Meta</h3>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Componente *</label>
+              <label className="text-xs font-medium text-zinc-300">Componente / Meta *</label>
               <input
                 type="text"
                 required
-                value={componentName}
-                onChange={(e) => setComponentName(e.target.value)}
-                placeholder="Ej. Ryzen 7 7800X3D, RTX 4070"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Ej. NVIDIA RTX 4070 Super, Ryzen 7 7800X3D"
                 className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Categoría</label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              >
-                {HARDWARE_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Prioridad</label>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as HardwarePriority)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              >
-                <option value="alta">Alta</option>
-                <option value="media">Media</option>
-                <option value="baja">Baja</option>
-              </select>
             </div>
 
             <div className="space-y-1.5">
@@ -213,7 +191,9 @@ export function HardwareVaultView({
                 className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               />
               {targetInput && (
-                <p className="text-[11px] text-purple-300">{formatCOP(parseCOPInput(targetInput))}</p>
+                <p className="text-[11px] text-purple-300">
+                  {formatCOP(parseCOPInput(targetInput))}
+                </p>
               )}
             </div>
 
@@ -222,23 +202,27 @@ export function HardwareVaultView({
               <input
                 type="text"
                 inputMode="numeric"
-                value={savedInput}
-                onChange={(e) => setSavedInput(e.target.value)}
+                value={currentInput}
+                onChange={(e) => setCurrentInput(e.target.value)}
                 placeholder="0"
                 className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               />
-              {savedInput && (
-                <p className="text-[11px] text-purple-300">{formatCOP(parseCOPInput(savedInput))}</p>
+              {currentInput && (
+                <p className="text-[11px] text-purple-300">
+                  {formatCOP(parseCOPInput(currentInput))}
+                </p>
               )}
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Notas / Tienda</label>
+              <label className="text-xs font-medium text-zinc-300">
+                URL de referencia / tienda (opcional)
+              </label>
               <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Ej. Amazon, Tauret, SpeedLogic"
+                type="url"
+                value={referenceUrl}
+                onChange={(e) => setReferenceUrl(e.target.value)}
+                placeholder="https://..."
                 className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               />
             </div>
@@ -275,10 +259,10 @@ export function HardwareVaultView({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {goals.map((goal) => {
-            const remaining = Math.max(0, goal.target_amount - goal.saved_amount);
+            const remaining = Math.max(0, goal.target_amount - goal.current_amount);
             const percent =
               goal.target_amount > 0
-                ? Math.min(100, Math.round((goal.saved_amount / goal.target_amount) * 100))
+                ? Math.min(100, Math.round((goal.current_amount / goal.target_amount) * 100))
                 : 0;
             const isCompleted = remaining === 0;
             const isContributingThis = activeGoalId === goal.id;
@@ -290,16 +274,9 @@ export function HardwareVaultView({
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-purple-600/20 text-purple-300 border border-purple-500/30">
-                          {goal.category}
-                        </span>
-                        <span
-                          className={`text-[11px] font-medium px-2 py-0.5 rounded-md border capitalize ${PRIORITY_STYLES[goal.priority]}`}
-                        >
-                          Prioridad {goal.priority}
-                        </span>
+                        <h3 className="text-base font-bold text-white">{goal.title}</h3>
                         {isCompleted && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                             <Sparkles className="w-3 h-3" />
@@ -307,15 +284,24 @@ export function HardwareVaultView({
                           </span>
                         )}
                       </div>
-                      <h3 className="text-base font-bold text-white">{goal.component_name}</h3>
-                      {goal.notes && <p className="text-xs text-zinc-400">{goal.notes}</p>}
+                      {goal.reference_url && (
+                        <a
+                          href={goal.reference_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-purple-400 hover:text-purple-300"
+                        >
+                          Ver referencia
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
                     </div>
 
                     <button
                       type="button"
                       onClick={() => void onDeleteGoal(goal.id)}
                       title="Eliminar meta"
-                      className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                      className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -326,7 +312,7 @@ export function HardwareVaultView({
                     <div>
                       <p className="text-[11px] text-zinc-500">Abonado</p>
                       <p className="text-xs sm:text-sm font-bold text-emerald-400">
-                        {formatCOP(goal.saved_amount, false)}
+                        {formatCOP(goal.current_amount, false)}
                       </p>
                     </div>
                     <div>

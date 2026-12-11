@@ -11,19 +11,19 @@ import {
 import { formatCOP, formatMonthLabel } from '../lib/format';
 import type {
   ActiveTab,
-  Debt,
+  KvDebt,
+  KvSavingsGoal,
+  KvTransaction,
   MonthlyCashflowMetrics,
-  SavingsGoal,
-  Transaction,
 } from '../types/database';
 
 interface DashboardViewProps {
   metrics: MonthlyCashflowMetrics;
-  debts: Debt[];
-  transactions: Transaction[];
-  savingsGoals: SavingsGoal[];
+  debts: KvDebt[];
+  transactions: KvTransaction[];
+  savingsGoals: KvSavingsGoal[];
   onNavigate: (tab: ActiveTab) => void;
-  onQuickPayDebt: (debt: Debt) => Promise<void>;
+  onQuickPayDebt: (debt: KvDebt) => Promise<void>;
 }
 
 export function DashboardView({
@@ -40,10 +40,10 @@ export function DashboardView({
       .map((tx) => tx.debt_id as string)
   );
 
-  const activeDebts = debts.filter((d) => d.is_recurring || d.remaining_amount > 0);
+  const activeDebts = debts.filter((d) => d.status === 'active' && d.remaining_amount > 0);
 
   const totalHardwareTarget = savingsGoals.reduce((acc, g) => acc + g.target_amount, 0);
-  const totalHardwareSaved = savingsGoals.reduce((acc, g) => acc + g.saved_amount, 0);
+  const totalHardwareSaved = savingsGoals.reduce((acc, g) => acc + g.current_amount, 0);
   const hardwareProgress =
     totalHardwareTarget > 0
       ? Math.min(100, Math.round((totalHardwareSaved / totalHardwareTarget) * 100))
@@ -157,9 +157,12 @@ export function DashboardView({
               {formatCOP(metrics.fixedDebtCommitment)}
             </p>
             <p className="text-xs text-zinc-400 mt-1">
-              Pagado: <span className="text-emerald-400">{formatCOP(metrics.paidDebtThisMonth, false)}</span>{' '}
+              Pagado:{' '}
+              <span className="text-emerald-400">{formatCOP(metrics.paidDebtThisMonth, false)}</span>{' '}
               · Pendiente:{' '}
-              <span className="text-amber-300">{formatCOP(metrics.pendingDebtThisMonth, false)}</span>
+              <span className="text-amber-300">
+                {formatCOP(metrics.pendingDebtThisMonth, false)}
+              </span>
             </p>
           </div>
         </div>
@@ -215,7 +218,7 @@ export function DashboardView({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CalendarClock className="w-4 h-4 text-purple-400" />
-              <h3 className="text-base font-semibold text-white">Cuotas y Compromisos Activos</h3>
+              <h3 className="text-base font-semibold text-white">Cuotas y Deudas Activas</h3>
             </div>
             <button
               type="button"
@@ -228,15 +231,13 @@ export function DashboardView({
 
           {activeDebts.length === 0 ? (
             <div className="py-10 text-center text-sm text-zinc-500">
-              No tienes deudas o compromisos activos registrados.
+              No tienes deudas activas registradas.
             </div>
           ) : (
             <div className="space-y-3">
               {activeDebts.slice(0, 5).map((debt) => {
                 const isPaidThisMonth = paidDebtIdsThisMonth.has(debt.id);
-                const dueAmount = debt.is_recurring
-                  ? debt.monthly_payment
-                  : Math.min(debt.monthly_payment, debt.remaining_amount);
+                const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
 
                 return (
                   <div
@@ -244,9 +245,13 @@ export function DashboardView({
                     className="rounded-xl bg-[#0b0a12] border border-purple-500/15 p-3.5 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white truncate">{debt.name}</p>
+                      <p className="text-sm font-semibold text-white truncate">
+                        {debt.name}{' '}
+                        <span className="text-xs font-normal text-zinc-400">· {debt.creditor}</span>
+                      </p>
                       <p className="text-xs text-zinc-400 mt-0.5">
-                        Corte día <span className="text-zinc-200 font-medium">{debt.due_day}</span> · Cuota{' '}
+                        Corte día <span className="text-zinc-200 font-medium">{debt.due_day}</span> ·
+                        Cuota{' '}
                         <span className="text-purple-300 font-medium">{formatCOP(dueAmount)}</span>
                       </p>
                     </div>

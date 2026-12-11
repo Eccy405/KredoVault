@@ -1,12 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, Mail, ShieldCheck, Sparkles, UserPlus, LogIn, AlertTriangle } from 'lucide-react';
+import { Lock, Mail, ShieldCheck, UserPlus, LogIn, AlertTriangle } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
-interface AuthViewProps {
-  onEnterDemo: () => void;
-}
-
-export function AuthView({ onEnterDemo }: AuthViewProps) {
+export function AuthView() {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -20,7 +16,9 @@ export function AuthView({ onEnterDemo }: AuthViewProps) {
     setInfo(null);
 
     if (!supabase) {
-      setError('Supabase no está configurado en .env. Puedes usar el Modo Demo Local o configurar VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY.');
+      setError(
+        'Supabase no está configurado. Verifica VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en tu archivo .env.'
+      );
       return;
     }
 
@@ -44,7 +42,9 @@ export function AuthView({ onEnterDemo }: AuthViewProps) {
         });
         if (signUpError) throw signUpError;
         if (!data.session) {
-          setInfo('Cuenta creada. Revisa tu correo para confirmar tu cuenta y luego inicia sesión.');
+          setInfo(
+            'Cuenta creada. Revisa tu correo para confirmar tu cuenta y luego inicia sesión.'
+          );
           setMode('login');
         }
       }
@@ -81,11 +81,11 @@ export function AuthView({ onEnterDemo }: AuthViewProps) {
             <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-xs text-amber-200 flex gap-2.5">
               <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
               <div className="space-y-1">
-                <p className="font-semibold text-amber-300">Supabase pendiente de configuración</p>
+                <p className="font-semibold text-amber-300">Variables de entorno faltantes</p>
                 <p className="text-amber-200/80">
-                  Agrega <code className="text-amber-100">VITE_SUPABASE_URL</code> y{' '}
+                  Configura <code className="text-amber-100">VITE_SUPABASE_URL</code> y{' '}
                   <code className="text-amber-100">VITE_SUPABASE_ANON_KEY</code> en tu archivo{' '}
-                  <code className="text-amber-100">.env</code>, o prueba el MVP ahora mismo en Modo Demo.
+                  <code className="text-amber-100">.env</code> y reinicia el servidor.
                 </p>
               </div>
             </div>
@@ -178,27 +178,9 @@ export function AuthView({ onEnterDemo }: AuthViewProps) {
                 ? 'Conectando...'
                 : mode === 'login'
                   ? 'Entrar a KredoVault'
-                  : 'Registrar cuenta con Supabase'}
+                  : 'Crear cuenta en KredoVault'}
             </button>
           </form>
-
-          <div className="relative">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-zinc-800" />
-            </div>
-            <div className="relative flex justify-center text-xs">
-              <span className="bg-[#12101c] px-2.5 text-zinc-500">o explora sin registro</span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onEnterDemo}
-            className="w-full py-2.5 px-4 rounded-xl border border-purple-500/35 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 text-sm font-medium transition-colors flex items-center justify-center gap-2"
-          >
-            <Sparkles className="w-4 h-4 text-purple-400" />
-            Probar en Modo Demo Local (COP)
-          </button>
         </div>
 
         <p className="text-center text-xs text-zinc-500">

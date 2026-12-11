@@ -18,16 +18,16 @@ import {
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
-  type NewTransactionInput,
-  type Transaction,
+  type KvTransaction,
+  type NewKvTransactionInput,
   type TransactionType,
 } from '../types/database';
 
 interface TransactionsViewProps {
-  transactions: Transaction[];
+  transactions: KvTransaction[];
   selectedMonth: string;
   onMonthChange: (month: string) => void;
-  onAddTransaction: (input: NewTransactionInput) => Promise<unknown>;
+  onAddTransaction: (input: NewKvTransactionInput) => Promise<unknown>;
   onDeleteTransaction: (id: string) => Promise<void>;
 }
 
@@ -44,6 +44,7 @@ export function TransactionsView({
   const [description, setDescription] = useState('');
   const [date, setDate] = useState(getTodayISO());
   const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Filters
   const [filterType, setFilterType] = useState<'all' | TransactionType>('all');
@@ -59,6 +60,7 @@ export function TransactionsView({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     const parsedAmount = parseCOPInput(amountInput);
     if (parsedAmount <= 0) return;
 
@@ -70,9 +72,12 @@ export function TransactionsView({
         amount: parsedAmount,
         description: description.trim() || category,
         date,
+        debt_id: null,
       });
       setAmountInput('');
       setDescription('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el movimiento.');
     } finally {
       setSubmitting(false);
     }
@@ -92,7 +97,7 @@ export function TransactionsView({
       if (filterCategory !== 'all' && tx.category !== filterCategory) return false;
       if (
         term &&
-        !tx.description.toLowerCase().includes(term) &&
+        !(tx.description ?? '').toLowerCase().includes(term) &&
         !tx.category.toLowerCase().includes(term)
       ) {
         return false;
@@ -138,6 +143,12 @@ export function TransactionsView({
         </button>
       </div>
 
+      {errorMsg && (
+        <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-4 py-3 text-sm text-rose-300">
+          {errorMsg}
+        </div>
+      )}
+
       {/* Quick Entry Form */}
       <form onSubmit={handleSubmit} className="vault-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -173,7 +184,7 @@ export function TransactionsView({
           </div>
         </div>
 
-        {/* Category pills for ultra-fast mobile entry */}
+        {/* Category pills */}
         <div className="space-y-1.5">
           <label className="text-xs font-medium text-zinc-400">Categoría</label>
           <div className="flex flex-wrap gap-2">
@@ -302,7 +313,8 @@ export function TransactionsView({
         {/* Filtered summary */}
         <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-zinc-800/80 text-xs">
           <span className="text-zinc-400">
-            Mostrando <strong className="text-white">{filteredTransactions.length}</strong> movimientos
+            Mostrando <strong className="text-white">{filteredTransactions.length}</strong>{' '}
+            movimientos
           </span>
           <span className="text-emerald-400">
             Ingresos: <strong>{formatCOP(filteredSummary.income)}</strong>

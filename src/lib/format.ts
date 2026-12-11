@@ -1,4 +1,4 @@
-import type { Transaction } from '../types/database';
+import type { KvTransaction } from '../types/database';
 
 /**
  * Formatea un valor numérico en formato colombiano estándar:
@@ -83,7 +83,7 @@ export function formatShortDate(isoDate: string): string {
  * Genera y descarga un archivo CSV compatible con Microsoft Excel (UTF-8 con BOM y separador ';').
  */
 export function exportTransactionsToExcelCSV(
-  transactions: Transaction[],
+  transactions: KvTransaction[],
   filenamePrefix = 'kredovault-movimientos'
 ): void {
   const headers = ['Fecha', 'Tipo', 'Categoría', 'Descripción', 'Monto (COP)', 'Formato COP'];
