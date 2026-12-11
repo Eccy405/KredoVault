@@ -4,17 +4,27 @@ import {
   CalendarSync,
   CheckCircle2,
   Clock,
+  Home,
   PauseCircle,
   Pencil,
   PlayCircle,
   Plus,
   Trash2,
 } from 'lucide-react';
-import { formatCOP, getDaysUntilBillingDay, parseCOPInput } from '../lib/format';
+import { formatCOP, formatShortDate, parseCOPInput } from '../lib/format';
+import {
+  getBillingCycleLabel,
+  getNextSubscriptionBillingInfo,
+  getPaymentsPerMonth,
+  getSubscriptionAnnualTotal,
+  getSubscriptionMonthlyTotal,
+  isMultiPaymentCycle,
+} from '../lib/subscriptions';
 import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
 import {
   SUBSCRIPTION_CATEGORIES,
   type BillingCycle,
+  type KvSalaryConfig,
   type KvSubscription,
   type KvTransaction,
   type NewKvSubscriptionInput,
@@ -24,6 +34,7 @@ import {
 interface SubscriptionsViewProps {
   subscriptions: KvSubscription[];
   transactions: KvTransaction[];
+  salaryConfig: KvSalaryConfig | null;
   selectedMonth: string;
   onAddSubscription: (input: NewKvSubscriptionInput) => Promise<unknown>;
   onEditSubscription: (
@@ -43,6 +54,7 @@ interface SubscriptionsViewProps {
 export function SubscriptionsView({
   subscriptions,
   transactions,
+  salaryConfig,
   selectedMonth,
   onAddSubscription,
   onEditSubscription,
@@ -55,7 +67,7 @@ export function SubscriptionsView({
   const [name, setName] = useState('');
   const [category, setCategory] = useState<SubscriptionCategory>('Suscripciones');
   const [monthlyAmountInput, setMonthlyAmountInput] = useState('');
-  const [billingDay, setBillingDay] = useState('1');
+  const [billingDay, setBillingDay] = useState('15');
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
   const [submitting, setSubmitting] = useState(false);
   const [payingId, setPayingId] = useState<string | null>(null);
@@ -69,28 +81,43 @@ export function SubscriptionsView({
   );
 
   const totalMonthlyActive = useMemo(
-    () => activeSubscriptions.reduce((acc, s) => acc + s.monthly_amount, 0),
-    [activeSubscriptions]
-  );
-
-  const yearlyProjection = totalMonthlyActive * 12;
-
-  const paidDescriptionsThisMonth = useMemo(
     () =>
-      new Set(
-        transactions
-          .filter((tx) => tx.type === 'expense' && tx.date.startsWith(selectedMonth))
-          .map((tx) => (tx.description ?? '').trim().toLowerCase())
+      activeSubscriptions.reduce(
+        (acc, s) => acc + getSubscriptionMonthlyTotal(s, salaryConfig),
+        0
       ),
-    [transactions, selectedMonth]
+    [activeSubscriptions, salaryConfig]
   );
+
+  const yearlyProjection = useMemo(
+    () =>
+      activeSubscriptions.reduce(
+        (acc, s) => acc + getSubscriptionAnnualTotal(s, salaryConfig),
+        0
+      ),
+    [activeSubscriptions, salaryConfig]
+  );
+
+  const paidCountBySubDesc = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tx of transactions) {
+      if (tx.type !== 'expense' || !tx.date.startsWith(selectedMonth)) continue;
+      const key = (tx.description ?? '').trim().toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [transactions, selectedMonth]);
+
+  const isFormMultiPayment = isMultiPaymentCycle(billingCycle);
+  const formPaymentsPerMonth = getPaymentsPerMonth(billingCycle, salaryConfig);
+  const parsedFormAmount = parseCOPInput(monthlyAmountInput);
 
   const resetForm = () => {
     setEditingId(null);
     setName('');
     setCategory('Suscripciones');
     setMonthlyAmountInput('');
-    setBillingDay('1');
+    setBillingDay('15');
     setBillingCycle('monthly');
     setShowForm(false);
   };
@@ -116,10 +143,10 @@ export function SubscriptionsView({
     setErrorMsg(null);
 
     const amount = parseCOPInput(monthlyAmountInput);
-    const day = Math.min(31, Math.max(1, Number(billingDay) || 1));
+    const day = isFormMultiPayment ? 15 : Math.min(31, Math.max(1, Number(billingDay) || 1));
 
     if (!name.trim() || amount <= 0) {
-      setErrorMsg('Ingresa un nombre y un monto mensual válido en COP.');
+      setErrorMsg('Ingresa un nombre y un monto válido en COP.');
       return;
     }
 
@@ -161,7 +188,7 @@ export function SubscriptionsView({
       await onToggleActive(sub);
       setFeedback(
         sub.is_active
-          ? `"${sub.name}" pausada (ya no descuenta del Saldo Real Libre).`
+          ? `"${sub.name}" pausada (ya no se proyecta en tus compromisos del mes).`
           : `"${sub.name}" reactivada.`
       );
       setTimeout(() => setFeedback(null), 3500);
@@ -182,7 +209,7 @@ export function SubscriptionsView({
       );
       setTimeout(() => setFeedback(null), 4500);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago del mes.');
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago.');
     } finally {
       setPayingId(null);
     }
@@ -194,7 +221,7 @@ export function SubscriptionsView({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-purple-400">
-            Cobros Recurrentes
+            Cobros Recurrentes y Aportes
           </p>
           <h2 className="text-2xl font-bold text-white tracking-tight">
             Mensualidades y Suscripciones
@@ -203,7 +230,7 @@ export function SubscriptionsView({
         <button
           type="button"
           onClick={() => (showForm ? resetForm() : openCreateForm())}
-          className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5"
+          className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           {showForm ? 'Cerrar formulario' : 'Nueva mensualidad'}
@@ -216,7 +243,7 @@ export function SubscriptionsView({
           <p className="text-xs text-purple-200 uppercase font-semibold">
             Total Mensualidades Activas
           </p>
-          <p className="text-xl font-extrabold text-white mt-1">
+          <p className="text-xl font-extrabold text-white mt-1 tabular-nums break-words">
             {formatCOP(totalMonthlyActive)}{' '}
             <span className="text-xs font-medium text-purple-300">/ mes</span>
           </p>
@@ -224,7 +251,9 @@ export function SubscriptionsView({
 
         <div className="vault-card rounded-2xl p-4">
           <p className="text-xs text-zinc-400 uppercase font-semibold">Proyección Anual</p>
-          <p className="text-xl font-bold text-purple-300 mt-1">{formatCOP(yearlyProjection)}</p>
+          <p className="text-xl font-bold text-purple-300 mt-1 tabular-nums break-words">
+            {formatCOP(yearlyProjection)}
+          </p>
         </div>
 
         <div className="vault-card rounded-2xl p-4">
@@ -252,7 +281,7 @@ export function SubscriptionsView({
       {showForm && (
         <form onSubmit={handleSubmit} className="vault-card rounded-2xl p-5 space-y-4">
           <h3 className="text-base font-semibold text-white">
-            {editingId ? 'Editar Mensualidad' : 'Registrar Mensualidad o Suscripción'}
+            {editingId ? 'Editar Mensualidad' : 'Registrar Mensualidad, Aporte o Suscripción'}
           </h3>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -263,8 +292,8 @@ export function SubscriptionsView({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Ej. YouTube Premium, Plan Móvil, Fibra"
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                placeholder="Ej. Aporte Casa, YouTube Premium, Plan Móvil"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
             </div>
 
@@ -273,7 +302,7 @@ export function SubscriptionsView({
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as SubscriptionCategory)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
               >
                 {SUBSCRIPTION_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -284,8 +313,22 @@ export function SubscriptionsView({
             </div>
 
             <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300">Ciclo de facturación</label>
+              <select
+                value={billingCycle}
+                onChange={(e) => setBillingCycle(e.target.value as BillingCycle)}
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
+              >
+                <option value="monthly">Mensual</option>
+                <option value="yearly">Anual (prorrateado mensual)</option>
+                <option value="biweekly">Quincenal (15 y 30 / fin de mes)</option>
+                <option value="payday">Cada día de pago (sincronizado con Salario)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
               <label className="text-xs font-medium text-zinc-300">
-                Monto Mensual (COP) *
+                {isFormMultiPayment ? 'Monto por pago (COP) *' : 'Monto Mensual (COP) *'}
               </label>
               <input
                 type="text"
@@ -293,12 +336,14 @@ export function SubscriptionsView({
                 required
                 value={monthlyAmountInput}
                 onChange={(e) => setMonthlyAmountInput(e.target.value)}
-                placeholder="Ej. 24900"
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                placeholder={isFormMultiPayment ? 'Ej. 300000' : 'Ej. 31000'}
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
               />
-              {monthlyAmountInput && (
+              {parsedFormAmount > 0 && (
                 <p className="text-[11px] text-purple-300">
-                  {formatCOP(parseCOPInput(monthlyAmountInput))} / mes
+                  {isFormMultiPayment
+                    ? `${formatCOP(parsedFormAmount)} / pago · Equiv. ${formatCOP(parsedFormAmount * formPaymentsPerMonth)} / mes`
+                    : `${formatCOP(parsedFormAmount)} / mes`}
                 </p>
               )}
             </div>
@@ -310,23 +355,19 @@ export function SubscriptionsView({
                 inputMode="numeric"
                 min={1}
                 max={31}
-                required
-                value={billingDay}
+                required={!isFormMultiPayment}
+                disabled={isFormMultiPayment}
+                value={isFormMultiPayment ? '15' : billingDay}
                 onChange={(e) => setBillingDay(e.target.value)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5 disabled:opacity-45 disabled:cursor-not-allowed"
               />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Ciclo de facturación</label>
-              <select
-                value={billingCycle}
-                onChange={(e) => setBillingCycle(e.target.value as BillingCycle)}
-                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              >
-                <option value="monthly">Mensual</option>
-                <option value="yearly">Anual (prorrateado mensual)</option>
-              </select>
+              {isFormMultiPayment && (
+                <p className="text-[11px] text-zinc-400">
+                  {billingCycle === 'payday'
+                    ? 'Fechas tomadas automáticamente de tu calendario de Salario.'
+                    : 'Fechas fijadas automáticamente el 15 y el 30 / último día del mes.'}
+                </p>
+              )}
             </div>
           </div>
 
@@ -334,14 +375,14 @@ export function SubscriptionsView({
             <button
               type="button"
               onClick={resetForm}
-              className="px-4 py-2 rounded-xl text-sm text-zinc-400 hover:text-white transition-colors"
+              className="min-h-[44px] px-4 py-2 rounded-xl text-sm text-zinc-400 hover:text-white transition-colors cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="neon-button px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50"
+              className="neon-button px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
             >
               {submitting
                 ? 'Guardando...'
@@ -359,26 +400,31 @@ export function SubscriptionsView({
           <CalendarSync className="w-8 h-8 text-purple-400 mx-auto opacity-80" />
           <p className="text-base font-semibold text-white">Sin mensualidades registradas</p>
           <p className="text-sm text-zinc-400">
-            Agrega tus suscripciones, internet, plan móvil o servicios para separar tus gastos fijos
-            de tus deudas.
+            Agrega aportes a Casa, suscripciones, internet, plan móvil o servicios recurrentes.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {subscriptions.map((sub) => {
-            const daysLeft = getDaysUntilBillingDay(sub.billing_day);
-            const isPaidThisMonth = paidDescriptionsThisMonth.has(
-              getSubscriptionPaymentDescription(sub.name).toLowerCase()
-            );
+            const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+            const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+            const paidCount =
+              paidCountBySubDesc.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ??
+              0;
+            const isFullyPaid = paidCount >= expectedPayments;
+            const isMulti = isMultiPaymentCycle(sub.billing_cycle);
+            const monthlyEquivalent = getSubscriptionMonthlyTotal(sub, salaryConfig);
+            const annualEquivalent = getSubscriptionAnnualTotal(sub, salaryConfig);
 
             const countdownLabel =
-              daysLeft === 0
+              billingInfo.daysUntil === 0
                 ? 'Cobra hoy'
-                : daysLeft === 1
+                : billingInfo.daysUntil === 1
                   ? 'Cobra mañana'
-                  : `Faltan ${daysLeft} días`;
+                  : `Faltan ${billingInfo.daysUntil} días`;
 
-            const countdownUrgent = sub.is_active && daysLeft <= 5;
+            const countdownUrgent = sub.is_active && billingInfo.daysUntil <= 5;
+            const isCasa = sub.category === 'Casa';
 
             return (
               <article
@@ -402,19 +448,37 @@ export function SubscriptionsView({
                             Pausada
                           </span>
                         )}
-                        {sub.is_active && isPaidThisMonth && (
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                            Pagada este mes
+                        {sub.is_active && paidCount > 0 && (
+                          <span
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                              isFullyPaid
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            }`}
+                          >
+                            {expectedPayments > 1
+                              ? `Pagado ${paidCount} / ${expectedPayments} este mes`
+                              : 'Pagada este mes'}
                           </span>
                         )}
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap text-xs">
-                        <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-300">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${
+                            isCasa
+                              ? 'bg-purple-600/25 border-purple-400/50 text-purple-200'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                          }`}
+                        >
+                          {isCasa && <Home className="w-3 h-3 text-purple-300" />}
                           {sub.category}
                         </span>
-                        <span className="text-zinc-500">
-                          Ciclo: {sub.billing_cycle === 'yearly' ? 'Anual' : 'Mensual'}
+                        <span className="text-zinc-400">
+                          Ciclo:{' '}
+                          <strong className="text-zinc-200">
+                            {getBillingCycleLabel(sub.billing_cycle)}
+                          </strong>
                         </span>
                       </div>
                     </div>
@@ -425,7 +489,7 @@ export function SubscriptionsView({
                         type="button"
                         onClick={() => openEditForm(sub)}
                         title="Editar mensualidad"
-                        className="p-1.5 rounded-lg text-zinc-400 hover:text-purple-300 hover:bg-purple-500/10 transition-colors"
+                        className="p-2 rounded-lg text-zinc-400 hover:text-purple-300 hover:bg-purple-500/10 transition-colors cursor-pointer"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
@@ -434,7 +498,7 @@ export function SubscriptionsView({
                         disabled={togglingId === sub.id}
                         onClick={() => void handleToggle(sub)}
                         title={sub.is_active ? 'Pausar mensualidad' : 'Reactivar mensualidad'}
-                        className="p-1.5 rounded-lg text-zinc-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors disabled:opacity-40"
+                        className="p-2 rounded-lg text-zinc-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors disabled:opacity-40 cursor-pointer"
                       >
                         {sub.is_active ? (
                           <PauseCircle className="w-4 h-4" />
@@ -446,7 +510,7 @@ export function SubscriptionsView({
                         type="button"
                         onClick={() => void onDeleteSubscription(sub.id)}
                         title="Eliminar mensualidad"
-                        className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                        className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -456,10 +520,20 @@ export function SubscriptionsView({
                   {/* Amount + Billing Countdown */}
                   <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#0b0a12] border border-purple-500/15 p-3">
                     <div>
-                      <p className="text-[11px] text-zinc-500">Cobro Mensual</p>
-                      <p className="text-sm font-bold text-purple-300">
-                        {formatCOP(sub.monthly_amount)}
+                      <p className="text-[11px] text-zinc-500">
+                        {isMulti ? 'Monto por pago' : 'Cobro Mensual'}
                       </p>
+                      <p className="text-sm font-bold text-purple-300 tabular-nums">
+                        {formatCOP(sub.monthly_amount)}
+                        {isMulti && (
+                          <span className="text-[11px] font-medium text-zinc-400"> / pago</span>
+                        )}
+                      </p>
+                      {isMulti && (
+                        <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
+                          {formatCOP(monthlyEquivalent, false)} / mes
+                        </p>
+                      )}
                     </div>
                     <div>
                       <p className="text-[11px] text-zinc-500">Próximo Cobro</p>
@@ -475,19 +549,23 @@ export function SubscriptionsView({
                         <Clock className="w-3.5 h-3.5 shrink-0" />
                         {sub.is_active ? countdownLabel : 'En pausa'}
                       </p>
+                      {sub.is_active && (
+                        <p className="text-[11px] text-zinc-500 mt-0.5">
+                          {formatShortDate(billingInfo.nextDateISO)}
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-xs text-zinc-400">
+                  <div className="flex items-center justify-between gap-2 text-xs text-zinc-400 flex-wrap">
                     <span className="inline-flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-purple-400" />
-                      Día de facturación:{' '}
-                      <strong className="text-zinc-200">día {sub.billing_day}</strong>
+                      <Calendar className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                      <strong className="text-zinc-200">{billingInfo.scheduleLabel}</strong>
                     </span>
-                    <span>
+                    <span className="tabular-nums">
                       Al año:{' '}
                       <strong className="text-zinc-300">
-                        {formatCOP(sub.monthly_amount * 12, false)}
+                        {formatCOP(annualEquivalent, false)}
                       </strong>
                     </span>
                   </div>
@@ -499,16 +577,20 @@ export function SubscriptionsView({
                     type="button"
                     disabled={payingId === sub.id}
                     onClick={() => void handlePay(sub)}
-                    className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45"
+                    className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 cursor-pointer"
                   >
-                    {payingId === sub.id ? 'Registrando pago...' : 'Registrar Pago del Mes'}
+                    {payingId === sub.id
+                      ? 'Registrando pago...'
+                      : isMulti
+                        ? `Registrar Pago (${formatCOP(sub.monthly_amount, false)})`
+                        : 'Registrar Pago del Mes'}
                   </button>
                 ) : (
                   <button
                     type="button"
                     disabled={togglingId === sub.id}
                     onClick={() => void handleToggle(sub)}
-                    className="w-full py-2.5 rounded-xl text-sm font-semibold border border-purple-500/35 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 transition-colors"
+                    className="min-h-[44px] w-full py-2.5 rounded-xl text-sm font-semibold border border-purple-500/35 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 transition-colors cursor-pointer"
                   >
                     Reactivar Mensualidad
                   </button>

@@ -29,8 +29,8 @@ El proyecto consume exclusivamente las seis tablas ya creadas en `public` con po
    - Columnas: `id`, `user_id`, `type` (`'income' | 'expense'`), `category`, `description`, `amount`, `date` (`YYYY-MM-DD`), `debt_id` (UUID nullable), `created_at`.
 3. **`public.kv_debts`** *(Créditos, tarjetas y préstamos con saldo decreciente y cuotas finitas)*
    - Columnas: `id`, `user_id`, `name`, `creditor`, `total_amount`, `remaining_amount`, `monthly_payment`, `total_installments`, `paid_installments`, `due_day` (1–31), `status` (`'active' | 'paid'`), `created_at`.
-4. **`public.kv_subscriptions`** *(Mensualidades, suscripciones y servicios recurrentes)*
-   - Columnas: `id`, `user_id`, `name`, `category` (`Suscripciones`, `Servicios`, `Telefonía/Internet`, `Membresías`, `Otros`), `monthly_amount`, `billing_day` (1–31), `billing_cycle` (`'monthly' | 'yearly'`), `is_active` (`boolean`), `created_at`.
+4. **`public.kv_subscriptions`** *(Mensualidades, aportes al hogar, suscripciones y servicios recurrentes)*
+   - Columnas: `id`, `user_id`, `name`, `category` (`Casa`, `Suscripciones`, `Servicios`, `Telefonía/Internet`, `Membresías`, `Otros`), `monthly_amount`, `billing_day` (1–31), `billing_cycle` (`'monthly' | 'yearly' | 'biweekly' | 'payday'`), `is_active` (`boolean`), `created_at`.
 5. **`public.kv_salary_config`** *(Configuración de salario con arrastre mensual y calendario de días no hábiles)*
    - Columnas: `id`, `user_id` (unique), `monthly_amount` (`BIGINT`), `payment_frequency` (`'biweekly' | 'monthly'`), `pay_days` (`number[]`), `exclude_saturdays` (`boolean`), `exclude_sundays` (`boolean`), `non_working_dates` (`string[]`), `shift_rule` (`'previous' | 'next'`), `auto_register` (`boolean`), `updated_at`.
 6. **`public.kv_savings_goals`** *(Metas Personales de cualquier tipo)*
@@ -116,3 +116,7 @@ KredoVault/
   - Integrada tabla `public.kv_user_balances` (`initial_balance`, `savings_balance`) con ajuste de saldo base desde el Dashboard.
   - Nuevo bloque prioritario **«Próximo Pago Más Cercano»** combinando mensualidades y deudas pendientes con cobertura en tiempo real y pago en un toque.
   - Reemplazada «Alcancía Hardware» por **«Ahorros y Metas»** (`SavingsAndGoalsView.tsx`), separando el **Fondo de Ahorros General** de las **Metas Personales**, y actualizada la categoría a `Ahorro / Metas`.
+- **[v1.6 — Categoría `Casa` y Ciclos `Quincenal` / `Cada día de pago` en Mensualidades]**
+  - Agregada la categoría `Casa` (con badge púrpura e ícono de hogar) en `SUBSCRIPTION_CATEGORIES` y `SubscriptionsView.tsx`.
+  - Extendido `billing_cycle` en `kv_subscriptions` con `'biweekly'` (*Quincenal*: días 15 y 30/fin de mes) y `'payday'` (*Cada día de pago*: sincronizado con los días hábiles del módulo Salario), manteniendo compatibilidad total con `'monthly'` y `'yearly'`.
+  - Creado helper compartido `src/lib/subscriptions.ts` para equivalentes mensuales (`monto * 2`), proyección anual (`monto * 24`), conteo de pagos realizados en el mes (`X / 2`) y fecha exacta del próximo cobro en `SubscriptionsView.tsx`, `useKredoData.ts` y el bloque **Próximo Pago Más Cercano** de `DashboardView.tsx`.

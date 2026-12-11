@@ -20,6 +20,7 @@ import {
   calculateMonthlySalaryPayments,
   type ScheduledSalaryPayment,
 } from '../lib/salary';
+import { getPaymentsPerMonth } from '../lib/subscriptions';
 import {
   SUBSCRIPTION_CATEGORIES,
   type KvDebt,
@@ -517,15 +518,19 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       0
     );
 
-    const paidSubscriptionDescs = new Set(
-      monthSubscriptionTxs.map((tx) => (tx.description ?? '').trim().toLowerCase())
-    );
+    const paidCountBySubDesc = new Map<string, number>();
+    for (const tx of monthSubscriptionTxs) {
+      const key = (tx.description ?? '').trim().toLowerCase();
+      paidCountBySubDesc.set(key, (paidCountBySubDesc.get(key) ?? 0) + 1);
+    }
 
     const remainingPlannedSubscriptions = subscriptions.reduce((acc, sub) => {
       if (!sub.is_active) return acc;
       const expectedDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
-      if (paidSubscriptionDescs.has(expectedDesc)) return acc;
-      return acc + sub.monthly_amount;
+      const paidCount = paidCountBySubDesc.get(expectedDesc) ?? 0;
+      const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+      const remainingPayments = Math.max(0, expectedPayments - paidCount);
+      return acc + remainingPayments * sub.monthly_amount;
     }, 0);
 
     const activeSubscriptionsCommitment =
@@ -570,7 +575,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       pendingSubscriptionsThisMonth,
       categoryBreakdown,
     };
-  }, [transactions, debts, subscriptions, userBalances, selectedMonth]);
+  }, [transactions, debts, subscriptions, userBalances, salaryConfig, selectedMonth]);
 
   return {
     transactions,

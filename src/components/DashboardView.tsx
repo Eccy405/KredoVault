@@ -22,6 +22,12 @@ import {
   parseCOPInput,
 } from '../lib/format';
 import { getNextUpcomingSalaryPayment } from '../lib/salary';
+import {
+  getBillingCycleLabel,
+  getNextSubscriptionBillingInfo,
+  getPaymentsPerMonth,
+  isMultiPaymentCycle,
+} from '../lib/subscriptions';
 import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
 import type {
   ActiveTab,
@@ -103,15 +109,15 @@ export function DashboardView({
     [transactions, metrics.monthKey]
   );
 
-  const paidSubDescsThisMonth = useMemo(
-    () =>
-      new Set(
-        transactions
-          .filter((tx) => tx.type === 'expense' && tx.date.startsWith(metrics.monthKey))
-          .map((tx) => (tx.description ?? '').trim().toLowerCase())
-      ),
-    [transactions, metrics.monthKey]
-  );
+  const paidSubCountThisMonth = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tx of transactions) {
+      if (tx.type !== 'expense' || !tx.date.startsWith(metrics.monthKey)) continue;
+      const key = (tx.description ?? '').trim().toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [transactions, metrics.monthKey]);
 
   const activeDebts = useMemo(
     () => debts.filter((d) => d.status === 'active' && d.remaining_amount > 0),
@@ -127,18 +133,19 @@ export function DashboardView({
     const candidates: ClosestPaymentCandidate[] = [];
 
     for (const sub of activeSubscriptions) {
-      const isPaid = paidSubDescsThisMonth.has(
-        getSubscriptionPaymentDescription(sub.name).toLowerCase()
-      );
-      if (isPaid) continue;
+      const paidCount =
+        paidSubCountThisMonth.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ?? 0;
+      const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+      if (paidCount >= expectedPayments) continue;
+      const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
       candidates.push({
         kind: 'subscription',
         id: sub.id,
         name: sub.name,
-        subtitle: sub.category,
+        subtitle: `${sub.category} · ${getBillingCycleLabel(sub.billing_cycle)}`,
         amount: sub.monthly_amount,
-        dayOfMonth: sub.billing_day,
-        daysUntil: getDaysUntilBillingDay(sub.billing_day),
+        dayOfMonth: billingInfo.dayOfMonth,
+        daysUntil: billingInfo.daysUntil,
         subscription: sub,
       });
     }
@@ -167,7 +174,7 @@ export function DashboardView({
     });
 
     return candidates[0];
-  }, [activeSubscriptions, activeDebts, paidSubDescsThisMonth, paidDebtIdsThisMonth]);
+  }, [activeSubscriptions, activeDebts, paidSubCountThisMonth, paidDebtIdsThisMonth, salaryConfig]);
 
   const nextSalary = getNextUpcomingSalaryPayment(salaryConfig);
 
@@ -741,10 +748,14 @@ export function DashboardView({
           ) : (
             <div className="space-y-3">
               {activeSubscriptions.slice(0, 4).map((sub) => {
-                const isPaidThisMonth = paidSubDescsThisMonth.has(
-                  getSubscriptionPaymentDescription(sub.name).toLowerCase()
-                );
-                const daysLeft = getDaysUntilBillingDay(sub.billing_day);
+                const paidCount =
+                  paidSubCountThisMonth.get(
+                    getSubscriptionPaymentDescription(sub.name).toLowerCase()
+                  ) ?? 0;
+                const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+                const isFullyPaid = paidCount >= expectedPayments;
+                const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+                const isMulti = isMultiPaymentCycle(sub.billing_cycle);
 
                 return (
                   <div
@@ -757,14 +768,16 @@ export function DashboardView({
                         <span className="text-xs font-normal text-zinc-400">· {sub.category}</span>
                       </p>
                       <p className="text-xs text-zinc-400 mt-0.5">
-                        Día <span className="text-zinc-200 font-medium">{sub.billing_day}</span> (
-                        {daysLeft === 0 ? 'hoy' : `en ${daysLeft}d`}) ·{' '}
+                        Día{' '}
+                        <span className="text-zinc-200 font-medium">{billingInfo.dayOfMonth}</span>{' '}
+                        ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
                         <span className="text-fuchsia-300 font-medium">
                           {formatCOP(sub.monthly_amount)}
+                          {isMulti ? ' / pago' : ''}
                         </span>
                       </p>
                     </div>
-                    {isPaidThisMonth ? (
+                    {isFullyPaid ? (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         Pagada
@@ -778,7 +791,7 @@ export function DashboardView({
                         }}
                         className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-600/20 hover:bg-fuchsia-600/35 text-fuchsia-200 border border-fuchsia-500/40 transition-colors shrink-0 cursor-pointer"
                       >
-                        Pagar mes
+                        {expectedPayments > 1 ? `Pagar (${paidCount}/${expectedPayments})` : 'Pagar mes'}
                       </button>
                     )}
                   </div>

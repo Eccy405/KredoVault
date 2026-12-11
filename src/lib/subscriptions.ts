@@ -1,0 +1,145 @@
+import type { BillingCycle, KvSalaryConfig, KvSubscription } from '../types/database';
+import { getDaysUntilBillingDay, getTodayISO } from './format';
+import {
+  calculateMonthlySalaryPayments,
+  DEFAULT_SALARY_CONFIG,
+  getLastDayOfMonth,
+  parseLocalDate,
+  shiftMonthKey,
+  toISODate,
+} from './salary';
+
+export interface SubscriptionBillingInfo {
+  daysUntil: number;
+  dayOfMonth: number;
+  nextDateISO: string;
+  scheduleLabel: string;
+}
+
+export function isMultiPaymentCycle(cycle: BillingCycle): boolean {
+  return cycle === 'biweekly' || cycle === 'payday';
+}
+
+export function getBillingCycleLabel(cycle: BillingCycle): string {
+  switch (cycle) {
+    case 'monthly':
+      return 'Mensual';
+    case 'yearly':
+      return 'Anual';
+    case 'biweekly':
+      return 'Quincenal';
+    case 'payday':
+      return 'Cada día de pago';
+    default:
+      return 'Mensual';
+  }
+}
+
+/**
+ * Cantidad de cobros al mes según el ciclo:
+ * - 'monthly' / 'yearly': 1
+ * - 'biweekly': 2 (15 y 30/fin de mes)
+ * - 'payday': 2 por defecto (o 1 si el usuario configuró salario mensual)
+ */
+export function getPaymentsPerMonth(
+  cycle: BillingCycle,
+  salaryConfig?: KvSalaryConfig | null
+): number {
+  if (cycle === 'biweekly') return 2;
+  if (cycle === 'payday') {
+    return salaryConfig?.payment_frequency === 'monthly' ? 1 : 2;
+  }
+  return 1;
+}
+
+export function getSubscriptionMonthlyTotal(
+  sub: Pick<KvSubscription, 'monthly_amount' | 'billing_cycle'>,
+  salaryConfig?: KvSalaryConfig | null
+): number {
+  return sub.monthly_amount * getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+}
+
+export function getSubscriptionAnnualTotal(
+  sub: Pick<KvSubscription, 'monthly_amount' | 'billing_cycle'>,
+  salaryConfig?: KvSalaryConfig | null
+): number {
+  return getSubscriptionMonthlyTotal(sub, salaryConfig) * 12;
+}
+
+/**
+ * Calcula la próxima fecha de cobro y días restantes para cualquier ciclo:
+ * - 'monthly' / 'yearly': basado en billing_day
+ * - 'biweekly': días fijos 15 y 30 (o último día en febrero)
+ * - 'payday': sincronizado con los días hábiles del módulo Salario
+ */
+export function getNextSubscriptionBillingInfo(
+  sub: Pick<KvSubscription, 'billing_day' | 'billing_cycle'>,
+  salaryConfig?: KvSalaryConfig | null
+): SubscriptionBillingInfo {
+  const todayISO = getTodayISO();
+  const todayDate = parseLocalDate(todayISO);
+  const currentMonthKey = todayISO.slice(0, 7);
+  const nextMonthKey = shiftMonthKey(currentMonthKey, 1);
+
+  if (sub.billing_cycle === 'biweekly') {
+    const candidateDates: string[] = [];
+    for (const monthKey of [currentMonthKey, nextMonthKey]) {
+      const [y, m] = monthKey.split('-').map(Number);
+      const lastDay = getLastDayOfMonth(y, m);
+      const day1 = Math.min(15, lastDay);
+      const day2 = Math.min(30, lastDay);
+      candidateDates.push(toISODate(new Date(y, m - 1, day1)));
+      candidateDates.push(toISODate(new Date(y, m - 1, day2)));
+    }
+    candidateDates.sort();
+    const nextISO = candidateDates.find((d) => d >= todayISO) ?? candidateDates[0];
+    const nextDate = parseLocalDate(nextISO);
+    const daysUntil = Math.max(
+      0,
+      Math.round((nextDate.getTime() - todayDate.getTime()) / (1000 * 60 * 60 * 24))
+    );
+    return {
+      daysUntil,
+      dayOfMonth: nextDate.getDate(),
+      nextDateISO: nextISO,
+      scheduleLabel: 'Días 15 y 30 / fin de mes',
+    };
+  }
+
+  if (sub.billing_cycle === 'payday') {
+    // Usamos la config real de Salario; si no tiene monto aún, usamos 1 para calcular las fechas hábiles
+    const effectiveConfig = salaryConfig
+      ? { ...salaryConfig, monthly_amount: Math.max(1, salaryConfig.monthly_amount) }
+      : { ...DEFAULT_SALARY_CONFIG, monthly_amount: 1 };
+
+    const payments = [
+      ...calculateMonthlySalaryPayments(currentMonthKey, effectiveConfig),
+      ...calculateMonthlySalaryPayments(nextMonthKey, effectiveConfig),
+    ].sort((a, b) => a.actualDate.localeCompare(b.actualDate));
+
+    const nextPayment = payments.find((p) => p.actualDate >= todayISO);
+    if (nextPayment) {
+      const nextDate = parseLocalDate(nextPayment.actualDate);
+      const daysUntil = Math.max(
+        0,
+        Math.round((nextDate.getTime() - todayDate.getTime()) / (1000 * 60 * 60 * 24))
+      );
+      return {
+        daysUntil,
+        dayOfMonth: nextDate.getDate(),
+        nextDateISO: nextPayment.actualDate,
+        scheduleLabel: 'Sincronizado con días hábiles de Salario',
+      };
+    }
+  }
+
+  // Mensual / Anual (billing_day fijo)
+  const daysUntil = getDaysUntilBillingDay(sub.billing_day);
+  const nextDate = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + daysUntil);
+  return {
+    daysUntil,
+    dayOfMonth: sub.billing_day,
+    nextDateISO: toISODate(nextDate),
+    scheduleLabel: `Día ${sub.billing_day} de cada mes`,
+  };
+}

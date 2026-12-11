@@ -1,6 +1,6 @@
 export type TransactionType = 'income' | 'expense';
 export type DebtStatus = 'active' | 'paid';
-export type BillingCycle = 'monthly' | 'yearly';
+export type BillingCycle = 'monthly' | 'yearly' | 'biweekly' | 'payday';
 export type PaymentFrequency = 'biweekly' | 'monthly';
 export type ShiftRule = 'previous' | 'next';
 
@@ -22,6 +22,7 @@ export const INCOME_CATEGORIES = [
 ] as const;
 
 export const SUBSCRIPTION_CATEGORIES = [
+  'Casa',
   'Suscripciones',
   'Servicios',
   'Telefonía/Internet',

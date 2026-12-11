@@ -318,6 +318,7 @@ export default function App() {
               <SubscriptionsView
                 subscriptions={subscriptions}
                 transactions={transactions}
+                salaryConfig={salaryConfig}
                 selectedMonth={selectedMonth}
                 onAddSubscription={addSubscription}
                 onEditSubscription={editSubscription}
