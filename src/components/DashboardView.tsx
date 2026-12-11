@@ -607,6 +607,74 @@ export function DashboardView({
         </span>
       </div>
 
+      {/* Full-width KPI Banner: Total Acumulado de Gastos del Mes */}
+      {(() => {
+        const paidPercent =
+          metrics.totalMonthlyExpenses > 0
+            ? Math.min(
+                100,
+                Math.round((metrics.totalExpensesPaidThisMonth / metrics.totalMonthlyExpenses) * 100)
+              )
+            : 0;
+        return (
+          <section
+            role="button"
+            tabIndex={0}
+            onClick={() => onNavigate('transactions', { type: 'expense', category: 'all' })}
+            onKeyDown={(e) =>
+              handleCardKeyDown(e, () =>
+                onNavigate('transactions', { type: 'expense', category: 'all' })
+              )
+            }
+            className={`vault-card rounded-2xl p-4 sm:p-5 border-rose-500/30 hover:border-rose-400/60 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${interactiveCardClass}`}
+          >
+            <div className="flex items-start gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center shrink-0">
+                <ArrowDownRight className="w-5 h-5 text-rose-400" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-rose-300">
+                  Total Acumulado de Gastos del Mes
+                </p>
+                <p className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight tabular-nums break-words">
+                  {formatCOP(metrics.totalMonthlyExpenses)}
+                </p>
+                <p className="text-xs text-zinc-400">
+                  Suma de gastos variables, cuotas de deudas, casa, conectividad y suscripciones
+                </p>
+              </div>
+            </div>
+
+            <div className="w-full lg:w-80 space-y-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                <span className="text-zinc-400">
+                  Pagado hasta hoy:{' '}
+                  <strong className="text-emerald-400">
+                    {formatCOP(metrics.totalExpensesPaidThisMonth, false)}
+                  </strong>
+                </span>
+                <span className="text-zinc-400">
+                  Pendiente:{' '}
+                  <strong className="text-amber-300">
+                    {formatCOP(metrics.totalExpensesPendingThisMonth, false)}
+                  </strong>
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-rose-500 via-purple-500 to-fuchsia-400"
+                  style={{ width: `${paidPercent}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-zinc-400 font-medium">{paidPercent} % pagado del mes</span>
+                <span className="text-rose-300 font-semibold">Ver gastos →</span>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
       {/* 6 Balanced Breakdown KPI Cards (2 filas x 3 columnas en escritorio, 3 x 2 en tablet) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {/* Ingresos del Mes */}

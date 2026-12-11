@@ -638,6 +638,26 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     const subscriptionsPendingThisMonth = computeGroupPending('suscripciones');
     const subscriptionsMonthlyTotal = subscriptionsPaidThisMonth + subscriptionsPendingThisMonth;
 
+    // Total Acumulado de Gastos del Mes sin doble conteo
+    const totalMonthlyExpenses =
+      variableExpenses +
+      fixedDebtCommitment +
+      houseMonthlyTotal +
+      connectivityMonthlyTotal +
+      subscriptionsMonthlyTotal;
+
+    const totalExpensesPaidThisMonth =
+      variableExpenses +
+      paidDebtThisMonth +
+      housePaidThisMonth +
+      connectivityPaidThisMonth +
+      subscriptionsPaidThisMonth;
+
+    const totalExpensesPendingThisMonth = Math.max(
+      0,
+      totalMonthlyExpenses - totalExpensesPaidThisMonth
+    );
+
     // Saldo proyectado tras compromisos pendientes del mes (Deudas + Casa + Conectividad + Suscripciones)
     const projectedAfterCommitments =
       currentBalance -
@@ -686,6 +706,9 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       subscriptionsMonthlyTotal,
       subscriptionsPaidThisMonth,
       subscriptionsPendingThisMonth,
+      totalMonthlyExpenses,
+      totalExpensesPaidThisMonth,
+      totalExpensesPendingThisMonth,
       categoryBreakdown,
     };
   }, [transactions, debts, loansGiven, subscriptions, userBalances, salaryConfig, selectedMonth]);

@@ -256,6 +256,9 @@ export interface MonthlyCashflowMetrics {
   subscriptionsMonthlyTotal: number; // Grupo 'suscripciones' (Recortables)
   subscriptionsPaidThisMonth: number;
   subscriptionsPendingThisMonth: number;
+  totalMonthlyExpenses: number; // Suma sin doble conteo de variables + deudas + casa + conectividad + suscripciones
+  totalExpensesPaidThisMonth: number;
+  totalExpensesPendingThisMonth: number;
   categoryBreakdown: Array<{
     category: string;
     total: number;
