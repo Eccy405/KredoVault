@@ -98,7 +98,7 @@ export async function fetchAllKvData(): Promise<{
     client
       .from('kv_salary_config')
       .select(
-        'id, user_id, monthly_amount, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, deductions, updated_at'
+        'id, user_id, monthly_amount, transport_allowance, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, deductions, updated_at'
       )
       .eq('user_id', userId)
       .maybeSingle(),
@@ -122,6 +122,7 @@ export async function fetchAllKvData(): Promise<{
     ? {
         ...rawSalary,
         monthly_amount: Number(rawSalary.monthly_amount),
+        transport_allowance: Number(rawSalary.transport_allowance ?? 0),
         pay_days: Array.isArray(rawSalary.pay_days)
           ? rawSalary.pay_days.map((d: unknown) => Number(d))
           : [15, 31],
@@ -460,6 +461,7 @@ export async function upsertKvSalaryConfig(
       {
         user_id: userId,
         monthly_amount: Math.round(input.monthly_amount),
+        transport_allowance: Math.max(0, Math.round(input.transport_allowance ?? 0)),
         payment_frequency: input.payment_frequency,
         pay_days: input.pay_days,
         exclude_saturdays: input.exclude_saturdays,
@@ -473,7 +475,7 @@ export async function upsertKvSalaryConfig(
       { onConflict: 'user_id' }
     )
     .select(
-      'id, user_id, monthly_amount, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, deductions, updated_at'
+      'id, user_id, monthly_amount, transport_allowance, payment_frequency, pay_days, exclude_saturdays, exclude_sundays, non_working_dates, shift_rule, auto_register, deductions, updated_at'
     )
     .single();
 
@@ -481,6 +483,7 @@ export async function upsertKvSalaryConfig(
   return {
     ...data,
     monthly_amount: Number(data.monthly_amount),
+    transport_allowance: Number(data.transport_allowance ?? 0),
     pay_days: Array.isArray(data.pay_days)
       ? data.pay_days.map((d: unknown) => Number(d))
       : [15, 31],

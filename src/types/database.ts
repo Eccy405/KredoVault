@@ -134,7 +134,8 @@ export interface NewKvSubscriptionInput {
 export interface KvSalaryConfig {
   id: string;
   user_id: string;
-  monthly_amount: number;
+  monthly_amount: number; // Salario Básico Mensual (Base Salarial)
+  transport_allowance: number; // Auxilio de Transporte / No salarial
   payment_frequency: PaymentFrequency;
   pay_days: number[];
   exclude_saturdays: boolean;
@@ -148,6 +149,7 @@ export interface KvSalaryConfig {
 
 export interface UpsertKvSalaryConfigInput {
   monthly_amount: number;
+  transport_allowance: number;
   payment_frequency: PaymentFrequency;
   pay_days: number[];
   exclude_saturdays: boolean;

@@ -69,6 +69,7 @@ export function SalaryView({
   onRegisterPayment,
 }: SalaryViewProps) {
   const [monthlyAmountInput, setMonthlyAmountInput] = useState('');
+  const [transportAllowanceInput, setTransportAllowanceInput] = useState('');
   const [frequency, setFrequency] = useState<PaymentFrequency>('biweekly');
   const [payDay1, setPayDay1] = useState('15');
   const [payDay2, setPayDay2] = useState('31');
@@ -93,6 +94,9 @@ export function SalaryView({
   useEffect(() => {
     const src = salaryConfig ?? DEFAULT_SALARY_CONFIG;
     setMonthlyAmountInput(src.monthly_amount > 0 ? String(Math.round(src.monthly_amount)) : '');
+    setTransportAllowanceInput(
+      src.transport_allowance > 0 ? String(Math.round(src.transport_allowance)) : ''
+    );
     setFrequency(src.payment_frequency);
     if (src.payment_frequency === 'biweekly') {
       setPayDay1(String(src.pay_days[0] ?? 15));
@@ -110,6 +114,7 @@ export function SalaryView({
   }, [salaryConfig]);
 
   const parsedMonthlyAmount = parseCOPInput(monthlyAmountInput);
+  const parsedTransportAllowance = parseCOPInput(transportAllowanceInput);
 
   const buildCurrentPayload = (overrides?: {
     nonWorkingDates?: string[];
@@ -121,6 +126,7 @@ export function SalaryView({
 
     return {
       monthly_amount: parsedMonthlyAmount,
+      transport_allowance: parsedTransportAllowance,
       payment_frequency: frequency,
       pay_days: payDays,
       exclude_saturdays: excludeSaturdays,
@@ -136,6 +142,7 @@ export function SalaryView({
     () => buildCurrentPayload(),
     [
       parsedMonthlyAmount,
+      parsedTransportAllowance,
       frequency,
       payDay1,
       payDay2,
@@ -369,16 +376,21 @@ export function SalaryView({
         )}
       </div>
 
-      {/* Tarjeta Resumen de Nómina (Bruto vs. Neto) */}
+      {/* Tarjeta Resumen de Nómina (Devengado vs. Deducciones vs. Neto) */}
       {parsedMonthlyAmount > 0 && (
         <section className="vault-card-glow rounded-2xl p-5 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <p className="text-xs text-zinc-400 uppercase font-semibold">Salario Bruto</p>
+              <p className="text-xs text-zinc-400 uppercase font-semibold">Total Devengado</p>
               <p className="text-xl font-bold text-white mt-1 tabular-nums break-words">
                 {formatCOP(salaryBreakdown.grossMonthly)}
               </p>
-              <p className="text-[11px] text-zinc-500 mt-0.5">Base antes de descuentos</p>
+              <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
+                Básico: {formatCOP(salaryBreakdown.baseSalary, false)}
+                {salaryBreakdown.transportAllowance > 0
+                  ? ` + Auxilio: ${formatCOP(salaryBreakdown.transportAllowance, false)}`
+                  : ''}
+              </p>
             </div>
 
             <div>
@@ -392,10 +404,10 @@ export function SalaryView({
                   ? `-${formatCOP(salaryBreakdown.totalDeductions)}`
                   : formatCOP(0)}
               </p>
-              <p className="text-[11px] text-zinc-500 mt-0.5">
+              <p className="text-[11px] text-zinc-400 mt-0.5">
                 {deductions.length === 0
                   ? 'Sin descuentos configurados'
-                  : `${deductions.length} ${deductions.length === 1 ? 'descuento activo' : 'descuentos activos'}`}
+                  : 'Calculado sobre básico'}
               </p>
             </div>
 
@@ -446,28 +458,42 @@ export function SalaryView({
             <h3 className="text-base font-semibold text-white">Configuración del Salario</h3>
           </div>
 
-          {/* Monto bruto mensual */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-zinc-300">
-              Salario Bruto Mensual (COP) *
-            </label>
-            <input
-              type="text"
-              inputMode="numeric"
-              required
-              value={monthlyAmountInput}
-              onChange={(e) => setMonthlyAmountInput(e.target.value)}
-              placeholder="Ej. 1423500"
-              className="vault-input w-full rounded-xl px-3.5 py-2.5 text-base font-semibold"
-            />
-            {parsedMonthlyAmount > 0 && (
-              <p className="text-xs text-purple-300 tabular-nums">
-                Bruto: {formatCOP(parsedMonthlyAmount)} → Neto real:{' '}
-                <strong className="text-emerald-400">
-                  {formatCOP(salaryBreakdown.netMonthly)}
-                </strong>
+          {/* Salario Básico + Auxilio de Transporte */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300">
+                Salario Básico Mensual (COP) *
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                value={monthlyAmountInput}
+                onChange={(e) => setMonthlyAmountInput(e.target.value)}
+                placeholder="Ej. 1850905"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-base font-semibold"
+              />
+              <p className="text-[11px] text-zinc-400">
+                Base salarial sobre la que se calculan Salud, Pensión y descuentos en %.
               </p>
-            )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300">
+                Auxilio de Transporte / No salarial (COP)
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={transportAllowanceInput}
+                onChange={(e) => setTransportAllowanceInput(e.target.value)}
+                placeholder="Ej. 249095 (opcional)"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5 text-base font-semibold"
+              />
+              <p className="text-[11px] text-zinc-400">
+                Se suma a tu pago pero NO genera descuentos de Salud ni Pensión.
+              </p>
+            </div>
           </div>
 
           {/* Frecuencia y días */}

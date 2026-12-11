@@ -16,7 +16,7 @@
   - **Fondo de Ahorros General:** ahorro libre acumulado con botones rápidos *Sumar* y *Retirar* (con registro opcional en `kv_transactions`).
   - **Metas Personales:** objetivos libres de cualquier tipo (viajes, emergencias, estudios, tecnología, moto, etc.) con barra de progreso, saldo faltante y abonos rápidos.
 - **Salario Neto Real y Calendario de Días Hábiles (`kv_salary_config`):**
-  - Salario bruto mensual o quincenal (15 y fin de mes automático 28/29/30/31) con **descuentos de nómina** (porcentuales como Salud 4 % / Pensión 4 % o montos fijos en COP), cálculo automático del **Salario Neto Real**, calendario interactivo de festivos y **auto-registro mensual sin duplicados**.
+  - Separación de **Salario Básico** y **Auxilio de Transporte / No salarial** (regla laboral colombiana: Salud 4 % / Pensión 4 % y descuentos en % se calculan exclusivamente sobre el básico), cálculo automático del **Salario Neto Real**, calendario interactivo de festivos y **auto-registro mensual sin duplicados**.
 - **Deudas (`kv_debts`), Me Deben (`kv_loans_given`) & Mensualidades en 3 Grupos (`kv_subscriptions`):**
   - Sub-pestañas en **Deudas** para separar **«Lo que debo»** de **«Me deben»**, y 3 sub-pestañas en **Mensualidades** para separar **«Suscripciones»** (recortables), **«Casa y Servicios Públicos»** (hogar) y **«Telefonía e Internet»** (planes individuales o combos hogar + celular).
 - **Movimientos Rápidos (`kv_transactions`) & Exportación Excel:**

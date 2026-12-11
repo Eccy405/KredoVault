@@ -8,6 +8,7 @@ import { getTodayISO } from './format';
 export type SalaryConfigLike = Pick<
   KvSalaryConfig | UpsertKvSalaryConfigInput,
   | 'monthly_amount'
+  | 'transport_allowance'
   | 'payment_frequency'
   | 'pay_days'
   | 'exclude_saturdays'
@@ -25,7 +26,9 @@ export interface SalaryDeductionBreakdownItem {
 }
 
 export interface SalaryNetBreakdown {
-  grossMonthly: number;
+  baseSalary: number;
+  transportAllowance: number;
+  grossMonthly: number; // Total Devengado = baseSalary + transportAllowance
   totalDeductions: number;
   netMonthly: number;
   firstPaymentNet: number;
@@ -52,6 +55,7 @@ export interface NextSalaryPaymentInfo {
 
 export const DEFAULT_SALARY_CONFIG: UpsertKvSalaryConfigInput = {
   monthly_amount: 0,
+  transport_allowance: 0,
   payment_frequency: 'biweekly',
   pay_days: [15, 31],
   exclude_saturdays: true,
@@ -63,28 +67,37 @@ export const DEFAULT_SALARY_CONFIG: UpsertKvSalaryConfigInput = {
 };
 
 export function calculateDeductionMonthlyAmount(
-  grossMonthly: number,
+  baseSalary: number,
   deduction: SalaryDeduction
 ): number {
-  if (grossMonthly <= 0 || deduction.value <= 0) return 0;
+  if (deduction.value <= 0) return 0;
   if (deduction.type === 'percentage') {
-    return Math.round((grossMonthly * deduction.value) / 100);
+    if (baseSalary <= 0) return 0;
+    return Math.round((baseSalary * deduction.value) / 100);
   }
   return Math.round(deduction.value);
 }
 
 /**
- * Calcula el desglose completo de nómina: Bruto, Descuentos, Neto Mensual y Neto por periodo/quincena.
+ * Calcula el desglose completo de nómina según normativa laboral colombiana:
+ * - Total Devengado = Salario Básico (monthly_amount) + Auxilio de Transporte (transport_allowance)
+ * - Descuentos en % (Salud, Pensión, etc.) se calculan EXCLUSIVAMENTE sobre el Salario Básico
+ * - Salario Neto Real = max(0, Total Devengado - Total Deducciones)
  */
 export function calculateSalaryBreakdown(
-  config: Pick<SalaryConfigLike, 'monthly_amount' | 'payment_frequency' | 'deductions'>
+  config: Pick<
+    SalaryConfigLike,
+    'monthly_amount' | 'transport_allowance' | 'payment_frequency' | 'deductions'
+  >
 ): SalaryNetBreakdown {
-  const grossMonthly = Math.max(0, Math.round(config.monthly_amount));
+  const baseSalary = Math.max(0, Math.round(config.monthly_amount));
+  const transportAllowance = Math.max(0, Math.round(config.transport_allowance ?? 0));
+  const grossMonthly = baseSalary + transportAllowance;
   const list = Array.isArray(config.deductions) ? config.deductions : [];
   const divisor = config.payment_frequency === 'biweekly' ? 2 : 1;
 
   const items: SalaryDeductionBreakdownItem[] = list.map((deduction) => {
-    const monthlyAmount = calculateDeductionMonthlyAmount(grossMonthly, deduction);
+    const monthlyAmount = calculateDeductionMonthlyAmount(baseSalary, deduction);
     return {
       deduction,
       monthlyAmount,
@@ -101,6 +114,8 @@ export function calculateSalaryBreakdown(
     config.payment_frequency === 'biweekly' ? Math.max(0, netMonthly - firstPaymentNet) : 0;
 
   return {
+    baseSalary,
+    transportAllowance,
     grossMonthly,
     totalDeductions,
     netMonthly,
