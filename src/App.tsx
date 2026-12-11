@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   ArrowLeftRight,
@@ -8,9 +8,11 @@ import {
   Download,
   LayoutDashboard,
   LogOut,
+  Pencil,
   PiggyBank,
   RefreshCw,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { AuthView } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
@@ -60,6 +62,10 @@ export default function App() {
   const [txFilter, setTxFilter] = useState<TransactionFilterOptions | null>(
     () => parseCurrentRoute().txFilter
   );
+  const [editingUsername, setEditingUsername] = useState(false);
+  const [usernameDraft, setUsernameDraft] = useState('');
+  const [savingUsername, setSavingUsername] = useState(false);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
   const { canInstall, promptInstall } = usePwaInstall();
 
   // Normaliza '/' o rutas desconocidas a '/dashboard' sin agregar entrada extra al historial
@@ -174,6 +180,47 @@ export default function App() {
 
   const userId = session?.user.id ?? null;
   const userEmail = session?.user.email ?? '';
+  const metadataUsername =
+    typeof session?.user.user_metadata?.username === 'string'
+      ? session.user.user_metadata.username.trim()
+      : '';
+  const displayUsername = metadataUsername || userEmail.split('@')[0] || 'Usuario';
+  const avatarInitial = displayUsername.charAt(0).toUpperCase();
+
+  const openUsernameModal = () => {
+    setUsernameDraft(displayUsername);
+    setUsernameError(null);
+    setEditingUsername(true);
+  };
+
+  const handleSaveUsername = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = usernameDraft.trim();
+    if (!trimmed) {
+      setUsernameError('Ingresa un nombre de usuario válido.');
+      return;
+    }
+    if (!supabase) return;
+
+    setSavingUsername(true);
+    setUsernameError(null);
+    try {
+      const { data, error: updateError } = await supabase.auth.updateUser({
+        data: { username: trimmed },
+      });
+      if (updateError) throw updateError;
+      if (data.user) {
+        setSession((prev) => (prev ? { ...prev, user: data.user } : prev));
+      }
+      setEditingUsername(false);
+    } catch (err) {
+      setUsernameError(
+        err instanceof Error ? err.message : 'No se pudo actualizar el nombre de usuario.'
+      );
+    } finally {
+      setSavingUsername(false);
+    }
+  };
 
   const {
     transactions,
@@ -236,18 +283,18 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100 flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#12101c] border-r border-purple-500/15 px-4 py-6 justify-between">
-        <div className="space-y-8">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#12101c] border-r border-purple-500/15 px-4 py-5">
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-6 pr-0.5">
           {/* Logo */}
           <div className="flex items-center gap-3 px-2">
-            <div className="w-10 h-10 rounded-xl bg-purple-600/20 border border-purple-500/40 flex items-center justify-center shadow-[0_0_20px_rgba(147,51,234,0.35)]">
+            <div className="w-10 h-10 rounded-xl bg-purple-600/20 border border-purple-500/40 flex items-center justify-center shadow-[0_0_20px_rgba(147,51,234,0.35)] shrink-0">
               <ShieldCheck className="w-5 h-5 text-purple-400" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="text-lg font-extrabold tracking-tight text-white leading-none">
                 Eccy<span className="text-purple-400">Plan</span>
               </h1>
-              <p className="text-[11px] text-zinc-400 mt-0.5">Organizador Personal</p>
+              <p className="text-[11px] text-zinc-400 mt-0.5 truncate">Organizador Personal</p>
             </div>
           </div>
 
@@ -275,33 +322,49 @@ export default function App() {
           </nav>
         </div>
 
-        {/* User Footer */}
-        <div className="space-y-2.5 pt-4 border-t border-purple-500/15">
+        {/* User Footer (always visible) */}
+        <div className="shrink-0 space-y-2.5 pt-4 mt-3 border-t border-purple-500/15">
+          {/* Account Card */}
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={openUsernameModal}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openUsernameModal();
+              }
+            }}
+            title="Editar nombre de usuario"
+            className="rounded-xl bg-[#0b0a12] border border-purple-500/20 hover:border-purple-400/50 p-2.5 flex items-center gap-2.5 transition-colors cursor-pointer group"
+          >
+            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-purple-600 to-fuchsia-500 flex items-center justify-center text-sm font-extrabold text-white shrink-0 shadow-[0_0_14px_-4px_rgba(168,85,247,0.85)]">
+              {avatarInitial}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-white truncate leading-tight">
+                {displayUsername}
+              </p>
+              <p className="text-[11px] text-zinc-400 truncate mt-0.5">{userEmail}</p>
+            </div>
+            <Pencil className="w-3.5 h-3.5 text-zinc-500 group-hover:text-purple-300 shrink-0 transition-colors" />
+          </div>
+
           {canInstall && (
             <button
               type="button"
               onClick={() => void promptInstall()}
-              className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-purple-200 bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 transition-colors cursor-pointer"
+              className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-purple-200 bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-purple-300" />
               Instalar App
             </button>
           )}
 
-          <div className="px-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold">
-              <span className="inline-flex items-center gap-1 text-emerald-400">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                Supabase RLS Activo
-              </span>
-            </div>
-            <p className="text-xs text-zinc-400 truncate mt-1">{userEmail}</p>
-          </div>
-
           <button
             type="button"
             onClick={() => void handleSignOut()}
-            className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-zinc-300 bg-[#0b0a12] hover:bg-rose-500/15 hover:text-rose-300 border border-zinc-800 hover:border-rose-500/30 transition-colors cursor-pointer"
+            className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-zinc-300 bg-[#0b0a12] hover:bg-rose-500/15 hover:text-rose-300 border border-zinc-800 hover:border-rose-500/30 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             Cerrar sesión
@@ -314,14 +377,24 @@ export default function App() {
         {/* Top Bar */}
         <header className="sticky top-0 z-30 bg-[#09090b]/90 backdrop-blur-md border-b border-purple-500/15 px-3 sm:px-6 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
-            {/* Mobile Brand */}
-            <div className="flex items-center gap-2 lg:hidden min-w-0 shrink-0">
+            {/* Mobile Brand + Compact User Badge */}
+            <div className="flex items-center gap-2 lg:hidden min-w-0">
               <div className="w-8 h-8 rounded-lg bg-purple-600/20 border border-purple-500/40 flex items-center justify-center shrink-0">
                 <ShieldCheck className="w-4 h-4 text-purple-400" />
               </div>
-              <span className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
-                Eccy<span className="text-purple-400">Plan</span>
-              </span>
+              <button
+                type="button"
+                onClick={openUsernameModal}
+                title="Cambiar nombre de usuario"
+                className="min-h-[36px] flex items-center gap-1.5 px-2 py-1 rounded-xl bg-[#12101c] border border-purple-500/25 hover:border-purple-400/50 min-w-0 max-w-[130px] cursor-pointer"
+              >
+                <span className="w-5 h-5 rounded-full bg-gradient-to-br from-purple-600 to-fuchsia-500 flex items-center justify-center text-[10px] font-extrabold text-white shrink-0">
+                  {avatarInitial}
+                </span>
+                <span className="text-xs font-semibold text-zinc-100 truncate">
+                  {displayUsername}
+                </span>
+              </button>
             </div>
 
             <div className="hidden lg:flex items-center gap-2 text-xs text-zinc-400">
@@ -500,6 +573,79 @@ export default function App() {
           })}
         </div>
       </nav>
+
+      {/* Edit Username Modal */}
+      {editingUsername && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setEditingUsername(false)}
+        >
+          <form
+            onSubmit={handleSaveUsername}
+            onClick={(e) => e.stopPropagation()}
+            className="vault-card w-full max-w-sm rounded-2xl p-5 space-y-4 border-purple-500/40"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-purple-600 to-fuchsia-500 flex items-center justify-center text-sm font-extrabold text-white shrink-0">
+                  {(usernameDraft.trim() || displayUsername).charAt(0).toUpperCase()}
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Editar nombre de usuario</h3>
+                  <p className="text-[11px] text-zinc-400 truncate max-w-[210px]">{userEmail}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingUsername(false)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-white cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300">
+                Nombre de usuario / Apodo
+              </label>
+              <input
+                type="text"
+                required
+                autoFocus
+                maxLength={32}
+                value={usernameDraft}
+                onChange={(e) => setUsernameDraft(e.target.value)}
+                placeholder="Ej. Black Dragon o Esteban"
+                className="vault-input w-full rounded-xl px-3.5 py-2.5"
+              />
+            </div>
+
+            {usernameError && (
+              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+                {usernameError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingUsername(false)}
+                className="min-h-[44px] px-4 py-2 rounded-xl text-xs text-zinc-400 hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingUsername || !usernameDraft.trim()}
+                className="neon-button px-5 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+              >
+                {savingUsername ? 'Guardando...' : 'Guardar'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, Mail, ShieldCheck, UserPlus, LogIn, AlertTriangle } from 'lucide-react';
+import { Lock, Mail, ShieldCheck, User, UserPlus, LogIn, AlertTriangle } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 export function AuthView() {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -36,9 +37,15 @@ export function AuthView() {
         });
         if (signInError) throw signInError;
       } else {
+        const cleanUsername = username.trim() || email.trim().split('@')[0];
         const { data, error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
+          options: {
+            data: {
+              username: cleanUsername,
+            },
+          },
         });
         if (signUpError) throw signUpError;
         if (!data.session) {
@@ -124,6 +131,26 @@ export function AuthView() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {mode === 'signup' && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-300">
+                  Nombre de usuario / Apodo
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    maxLength={32}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Ej. Black Dragon o Esteban"
+                    className="vault-input w-full rounded-xl pl-10 pr-3.5 py-2.5"
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-zinc-300">Correo electrónico</label>
               <div className="relative">

@@ -165,3 +165,6 @@ KredoVault/
   - Creado motor dinámico `getColombiaHolidays(year)` con los 18 festivos oficiales de Colombia para cualquier año (6 fijos, 7 de Ley Emiliani y 5 basados en el Domingo de Pascua vía Meeus/Butcher).
   - Integrado en `isNonWorkingDay` y `calculateMonthlySalaryPayments` (`src/lib/salary.ts`), moviendo automáticamente los pagos de salario (y cobros `'payday'` en Mensualidades + Próximo Pago de Salario en Dashboard) al día hábil anterior/siguiente e indicando el nombre exacto del festivo en el aviso.
   - Resaltado visual automático en el calendario de `SalaryView.tsx` + lista compacta móvil con los festivos oficiales de Colombia del mes visible, conservando los días no hábiles personalizados en `non_working_dates`.
+- **[v1.19 — Nombre de Usuario (`user_metadata.username`) Visible y Editable (`AuthView.tsx` y `App.tsx`)]**
+  - Agregado campo «Nombre de usuario / Apodo» en el registro de `AuthView.tsx` enviado a `supabase.auth.signUp({ options: { data: { username } } })`, con respaldo automático desde el prefijo del correo para cuentas previas.
+  - Tarjeta de cuenta fija en el pie del Sidebar (navegación con `overflow-y-auto` para que nunca se corte en portátiles) con avatar de inicial púrpura neón, username, correo truncado y botón de edición, más badge compacto en el header móvil y modal instantáneo conectado a `supabase.auth.updateUser`.
