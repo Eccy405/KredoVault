@@ -1,6 +1,6 @@
-# KredoVault — Finanzas Personales, Deudas, Salario, Ahorros & Metas (COP)
+# EccyPlan — Organizador Personal
 
-**KredoVault** es una aplicación web instalable (**PWA**) y **mobile-first** de finanzas personales diseñada para reflejar tu **dinero real disponible hoy** en **Pesos Colombianos (`$ 150.000 COP`)**, priorizar tu **próximo pago más cercano**, gestionar **Deudas**, **Mensualidades**, **Salario con días hábiles** y separar tu **Fondo de Ahorros General** de tus **Metas Personales**, conectada directamente a **Supabase** (Auth + PostgreSQL con Row Level Security).
+**EccyPlan** es una aplicación web instalable (**PWA**) y **mobile-first** diseñada como organizador personal para llevar seguimiento diario de tu flujo de caja en **Pesos Colombianos (`$ 150.000 COP`)**, recordatorios de próximos pagos, cuotas, mensualidades, calendario de días hábiles, ahorros y metas personales, conectada directamente a **Supabase** (Auth + PostgreSQL con Row Level Security).
 
 ---
 
@@ -63,12 +63,12 @@ npm run build
 
 ---
 
-## Instalar KredoVault en tu Celular (PWA)
+## Instalar EccyPlan en tu Celular (PWA)
 
-KredoVault es una **Progressive Web App (PWA)** instalable directamente desde el navegador:
+EccyPlan es una **Progressive Web App (PWA)** instalable directamente desde el navegador:
 
-- **Android (Chrome / Edge):** Abre la URL de KredoVault y toca el botón **«Instalar»** en el encabezado de la app (o en el menú `⋮` → *Instalar aplicación*).
-- **iOS (Safari):** Abre KredoVault en Safari, toca **Compartir** (`↑`) y selecciona **«Agregar a inicio»**.
+- **Android (Chrome / Edge):** Abre la URL de EccyPlan y toca el botón **«Instalar»** en el encabezado de la app (o en el menú `⋮` → *Instalar aplicación*).
+- **iOS (Safari):** Abre EccyPlan en Safari, toca **Compartir** (`↑`) y selecciona **«Agregar a inicio»**.
 
 ---
 

@@ -130,3 +130,6 @@ KredoVault/
 - **[v1.9 — Deuda Total Pendiente (`remaining_amount`) en Dashboard (`DashboardView.tsx` y `useKredoData.ts`)]**
   - Expuesto `totalDebtRemaining` en `useKredoData.ts` (suma de `remaining_amount` de todas las deudas activas) manteniendo intacto el flujo de caja mensual proyectado.
   - Tarjeta KPI de Deudas y panel «Cuotas de Deudas Activas» actualizados para mostrar tanto la cuota del mes como la deuda total pendiente (`Deuda total: $ ...`), además del saldo pendiente individual, progreso de cuotas (`paid / total`) y mini barra de progreso por fila.
+- **[v1.10 — Identidad Pública Neutra «EccyPlan» y Metadatos Anti-Falsos Positivos]**
+  - Renombrada la identidad pública visible a **EccyPlan — Organizador Personal** en `index.html`, `public/manifest.webmanifest`, `src/App.tsx`, `src/components/AuthView.tsx` y `README.md`.
+  - Añadidas etiquetas Open Graph (`og:type`, `og:title`, `og:description`) y Twitter Card con descripciones neutras (*«Organizador personal de calendario, recordatorios y seguimiento diario.»*) para evitar falsos positivos de filtros antiphishing al compartir el enlace, manteniendo intactas las tablas `kv_*`, rutas y lógica interna.

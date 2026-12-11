@@ -1,7 +1,7 @@
 {
-  "name": "KredoVault — Finanzas & Metas COP",
-  "short_name": "KredoVault",
-  "description": "Control de gastos, deudas, mensualidades, salario, ahorros y metas en COP.",
+  "name": "EccyPlan — Organizador Personal",
+  "short_name": "EccyPlan",
+  "description": "Organizador personal de calendario, recordatorios y seguimiento diario.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

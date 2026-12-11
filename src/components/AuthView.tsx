@@ -68,11 +68,9 @@ export function AuthView() {
             <ShieldCheck className="w-7 h-7 text-purple-400" />
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight text-white">
-            Kredo<span className="text-purple-400">Vault</span>
+            Eccy<span className="text-purple-400">Plan</span>
           </h1>
-          <p className="text-sm text-zinc-400">
-            Control de Gastos, Deudas, Ahorros &amp; Metas en COP
-          </p>
+          <p className="text-sm text-zinc-400">Organizador Personal</p>
         </div>
 
         {/* Auth Card */}
@@ -177,8 +175,8 @@ export function AuthView() {
               {loading
                 ? 'Conectando...'
                 : mode === 'login'
-                  ? 'Entrar a KredoVault'
-                  : 'Crear cuenta en KredoVault'}
+                  ? 'Entrar a EccyPlan'
+                  : 'Crear cuenta en EccyPlan'}
             </button>
           </form>
         </div>

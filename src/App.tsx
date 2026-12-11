@@ -164,7 +164,7 @@ export default function App() {
       <div className="min-h-screen bg-[#09090b] flex items-center justify-center text-zinc-400 text-sm">
         <div className="flex items-center gap-2.5">
           <RefreshCw className="w-4 h-4 animate-spin text-purple-400" />
-          Cargando KredoVault...
+          Cargando EccyPlan...
         </div>
       </div>
     );
@@ -186,9 +186,9 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-lg font-extrabold tracking-tight text-white leading-none">
-                Kredo<span className="text-purple-400">Vault</span>
+                Eccy<span className="text-purple-400">Plan</span>
               </h1>
-              <p className="text-[11px] text-zinc-400 mt-0.5">Finanzas &amp; Metas COP</p>
+              <p className="text-[11px] text-zinc-400 mt-0.5">Organizador Personal</p>
             </div>
           </div>
 
@@ -261,7 +261,7 @@ export default function App() {
                 <ShieldCheck className="w-4 h-4 text-purple-400" />
               </div>
               <span className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
-                Kredo<span className="text-purple-400">Vault</span>
+                Eccy<span className="text-purple-400">Plan</span>
               </span>
             </div>
 
@@ -276,7 +276,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void promptInstall()}
-                  title="Instalar KredoVault"
+                  title="Instalar EccyPlan"
                   className="lg:hidden min-h-[44px] px-2.5 rounded-xl bg-purple-600/25 border border-purple-500/45 text-purple-200 hover:bg-purple-600/35 text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
