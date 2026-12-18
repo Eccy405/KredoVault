@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js';
 import {
   ArrowLeftRight,
   Banknote,
+  Bell,
   CalendarSync,
   CreditCard,
   Download,
@@ -19,11 +20,13 @@ import { DashboardView } from './components/DashboardView';
 import { DebtsView } from './components/DebtsView';
 import { SalaryView } from './components/SalaryView';
 import { SavingsAndGoalsView } from './components/SavingsAndGoalsView';
+import { SubscriptionAlertsDrawer } from './components/SubscriptionAlertsDrawer';
 import { SubscriptionsView } from './components/SubscriptionsView';
 import { ToastBanner } from './components/ToastBanner';
 import { TransactionsView } from './components/TransactionsView';
 import { useKredoData } from './hooks/useKredoData';
 import { usePwaInstall } from './hooks/usePwaInstall';
+import { useSubscriptionAlerts } from './hooks/useSubscriptionAlerts';
 import { formatCOP, getCurrentMonthKey } from './lib/format';
 import { buildUrlForTab, parseCurrentRoute } from './lib/routes';
 import { supabase } from './lib/supabase';
@@ -72,6 +75,7 @@ export default function App() {
   const [savingUsername, setSavingUsername] = useState(false);
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
   const { canInstall, promptInstall } = usePwaInstall();
 
@@ -289,6 +293,19 @@ export default function App() {
     selectedMonth,
   });
 
+  const {
+    alerts: subscriptionAlerts,
+    urgentCount: urgentAlertsCount,
+    totalAlertsCount,
+    notificationStatus,
+    requestNotificationPermission,
+  } = useSubscriptionAlerts({
+    subscriptions,
+    subscriptionStatusById: periodPaymentSummary.subscriptionStatusById,
+    salaryConfig,
+    selectedMonth,
+  });
+
   const handleQuickPayDebtWithToast = useCallback(
     async (
       debt: KvDebt,
@@ -498,6 +515,27 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => setAlertsOpen(true)}
+                title="Avisos de mensualidades pendientes"
+                aria-label="Abrir avisos de mensualidades"
+                className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 hover:border-purple-400/50 text-zinc-300 hover:text-purple-200 transition-colors shrink-0 cursor-pointer"
+              >
+                <Bell className={`w-4 h-4 ${urgentAlertsCount > 0 ? 'text-amber-300' : ''}`} />
+                {totalAlertsCount > 0 && (
+                  <span
+                    className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center border border-[#09090b] ${
+                      urgentAlertsCount > 0
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-purple-600 text-white'
+                    }`}
+                  >
+                    {totalAlertsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void refresh()}
                 title="Sincronizar con Supabase"
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors shrink-0 cursor-pointer"
@@ -571,6 +609,8 @@ export default function App() {
                 subscriptionStatusById={periodPaymentSummary.subscriptionStatusById}
                 payingKeys={payingKeys}
                 activeSubTab={subscriptionsSubTab}
+                notificationStatus={notificationStatus}
+                onRequestNotificationPermission={requestNotificationPermission}
                 onSubTabChange={(subTab) =>
                   handleNavigate('subscriptions', { subscriptionsSubTab: subTab })
                 }
@@ -725,6 +765,17 @@ export default function App() {
           </form>
         </div>
       )}
+      {/* Centro de Avisos de Mensualidades */}
+      <SubscriptionAlertsDrawer
+        open={alertsOpen}
+        alerts={subscriptionAlerts}
+        payingKeys={payingKeys}
+        notificationStatus={notificationStatus}
+        onClose={() => setAlertsOpen(false)}
+        onRequestPermission={requestNotificationPermission}
+        onQuickPay={handleQuickPaySubWithToast}
+        onGoToModule={(group) => handleNavigate('subscriptions', { subscriptionsSubTab: group })}
+      />
     </div>
   );
 }

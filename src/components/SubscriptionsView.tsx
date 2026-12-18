@@ -1,5 +1,8 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  Bell,
+  BellOff,
+  BellRing,
   Calendar,
   CalendarSync,
   CheckCircle2,
@@ -18,6 +21,7 @@ import {
   Trash2,
   Wifi,
 } from 'lucide-react';
+import type { NotificationPermissionStatus } from '../hooks/useSubscriptionAlerts';
 import {
   formatCOP,
   formatDayMonthShort,
@@ -49,6 +53,8 @@ interface SubscriptionsViewProps {
   subscriptionStatusById: Map<string, SubscriptionPeriodStatus>;
   payingKeys: Record<string, boolean>;
   activeSubTab: SubscriptionsSubTab;
+  notificationStatus?: NotificationPermissionStatus;
+  onRequestNotificationPermission?: () => Promise<NotificationPermissionStatus>;
   onSubTabChange: (subTab: SubscriptionsSubTab) => void;
   onAddSubscription: (input: NewKvSubscriptionInput) => Promise<unknown>;
   onEditSubscription: (
@@ -78,6 +84,8 @@ export function SubscriptionsView({
   subscriptionStatusById,
   payingKeys,
   activeSubTab,
+  notificationStatus = 'unsupported',
+  onRequestNotificationPermission,
   onSubTabChange,
   onAddSubscription,
   onEditSubscription,
@@ -381,14 +389,48 @@ export function SubscriptionsView({
           </p>
           <h2 className="text-2xl font-bold text-white tracking-tight">{headerMeta.title}</h2>
         </div>
-        <button
-          type="button"
-          onClick={() => (showForm ? resetForm() : openCreateForm())}
-          className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          {showForm ? 'Cerrar formulario' : headerMeta.addLabel}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {notificationStatus === 'default' && onRequestNotificationPermission && (
+            <button
+              type="button"
+              onClick={() => void onRequestNotificationPermission()}
+              className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold bg-[#12101c] border border-purple-500/35 hover:border-purple-400 text-purple-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Bell className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+              Activar avisos
+            </button>
+          )}
+          {notificationStatus === 'granted' && (
+            <span className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1.5">
+              <BellRing className="w-3.5 h-3.5 shrink-0" />
+              Avisos activos
+            </span>
+          )}
+          {notificationStatus === 'denied' && (
+            <span
+              title="Permiso bloqueado en la configuración del navegador"
+              className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-medium bg-rose-500/10 border border-rose-500/25 text-rose-300 inline-flex items-center gap-1.5"
+            >
+              <BellOff className="w-3.5 h-3.5 shrink-0" />
+              Avisos bloqueados
+            </span>
+          )}
+          {notificationStatus === 'unsupported' && (
+            <span className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-medium bg-[#12101c] border border-zinc-800 text-zinc-500 inline-flex items-center gap-1.5">
+              <BellOff className="w-3.5 h-3.5 shrink-0" />
+              Avisos no soportados
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => (showForm ? resetForm() : openCreateForm())}
+            className="neon-button min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {showForm ? 'Cerrar formulario' : headerMeta.addLabel}
+          </button>
+        </div>
       </div>
 
       {/* 3 Responsive Sub-tabs */}
