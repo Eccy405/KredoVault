@@ -20,12 +20,61 @@ import type {
 } from '../types/database';
 
 const DEBT_SCHEDULE_FALLBACK_KEY = 'eccyplan_debt_schedules_v1';
+const DEBT_LOCAL_SYNC_DONE_KEY = 'eccyplan_debt_local_sync_done_v1';
+
+/** Fecha/hora objetivo local para activar automáticamente la sincronización tras ejecutar el SQL (19 dic 2026, 00:00:00) */
+export const AUTO_SYNC_DEBT_MIGRATION_TARGET = {
+  year: 2026,
+  monthIndex: 11, // Diciembre (0-based)
+  day: 19,
+  hour: 0,
+  minute: 0,
+  second: 0,
+} as const;
 
 interface CachedDebtSchedule {
   payment_schedule: DebtPaymentSchedule;
   payment_days: number[];
   interest_rate?: number;
   abono_applies_interest?: boolean;
+}
+
+function readSyncedLocalDebtIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(DEBT_LOCAL_SYNC_DONE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === 'string' && id.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSyncedLocalDebtIds(ids: Set<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DEBT_LOCAL_SYNC_DONE_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // noop
+  }
+}
+
+function markLocalDebtSynced(debtId: string, synced: boolean): void {
+  const ids = readSyncedLocalDebtIds();
+  if (synced) {
+    ids.add(debtId);
+  } else {
+    ids.delete(debtId);
+  }
+  writeSyncedLocalDebtIds(ids);
+}
+
+export function getPendingLocalDebtSyncCount(): number {
+  const localMap = readLocalDebtSchedules();
+  const syncedIds = readSyncedLocalDebtIds();
+  return Object.keys(localMap).filter((id) => !syncedIds.has(id)).length;
 }
 
 function readLocalDebtSchedules(): Record<string, CachedDebtSchedule> {
@@ -93,17 +142,20 @@ function isMissingDebtScheduleColumnError(error: unknown): boolean {
 
 function mapDebtRow(
   row: Record<string, unknown>,
-  localSchedules: Record<string, CachedDebtSchedule>
+  localSchedules: Record<string, CachedDebtSchedule>,
+  syncedLocalIds?: Set<string>
 ): KvDebt {
   const id = String(row.id);
   const dueDay = Number(row.due_day);
   const hasRemoteSchedule =
     typeof row.payment_schedule === 'string' && row.payment_schedule.length > 0;
   const fallback = localSchedules[id];
+  const hasPendingLocalOverride = Boolean(fallback && syncedLocalIds && !syncedLocalIds.has(id));
 
+  const useLocalSchedule = hasPendingLocalOverride || !hasRemoteSchedule;
   const normalized = normalizeDebtSchedule(
-    hasRemoteSchedule ? row.payment_schedule : fallback?.payment_schedule,
-    hasRemoteSchedule ? row.payment_days : fallback?.payment_days,
+    useLocalSchedule ? fallback?.payment_schedule : row.payment_schedule,
+    useLocalSchedule ? fallback?.payment_days : row.payment_days,
     dueDay
   );
 
@@ -121,14 +173,102 @@ function mapDebtRow(
     payment_schedule: normalized.payment_schedule,
     payment_days: normalized.payment_days,
     interest_rate:
-      row.interest_rate != null ? Number(row.interest_rate) : (fallback?.interest_rate ?? 0),
+      hasPendingLocalOverride && fallback?.interest_rate != null
+        ? Number(fallback.interest_rate)
+        : row.interest_rate != null
+          ? Number(row.interest_rate)
+          : (fallback?.interest_rate ?? 0),
     abono_applies_interest:
-      row.abono_applies_interest != null
-        ? Boolean(row.abono_applies_interest)
-        : Boolean(fallback?.abono_applies_interest),
+      hasPendingLocalOverride && fallback?.abono_applies_interest != null
+        ? Boolean(fallback.abono_applies_interest)
+        : row.abono_applies_interest != null
+          ? Boolean(row.abono_applies_interest)
+          : Boolean(fallback?.abono_applies_interest),
     status: (row.status === 'paid' ? 'paid' : 'active') as KvDebt['status'],
     first_payment_date: row.first_payment_date ? String(row.first_payment_date) : null,
     created_at: String(row.created_at),
+  };
+}
+
+export interface LocalDebtSyncResult {
+  syncedCount: number;
+  pendingRemaining: number;
+  columnsReady: boolean;
+}
+
+/**
+ * Sube automáticamente a public.kv_debts todos los campos guardados localmente
+ * (payment_schedule, payment_days, interest_rate, abono_applies_interest) en cuanto
+ * las columnas existan en Supabase. Si aún no se ejecuta el ALTER TABLE, no lanza error
+ * y mantiene los registros pendientes para el próximo intento o las 00:00 del 19.
+ */
+export async function syncLocalDebtSchedulesToSupabase(): Promise<LocalDebtSyncResult> {
+  const localMap = readLocalDebtSchedules();
+  const syncedIds = readSyncedLocalDebtIds();
+  const pendingEntries = Object.entries(localMap).filter(([id]) => !syncedIds.has(id));
+
+  if (pendingEntries.length === 0) {
+    return { syncedCount: 0, pendingRemaining: 0, columnsReady: true };
+  }
+
+  if (!supabase) {
+    return { syncedCount: 0, pendingRemaining: pendingEntries.length, columnsReady: false };
+  }
+
+  const client = requireSupabase();
+  let userId: string;
+  try {
+    userId = await getAuthenticatedUserId();
+  } catch {
+    return { syncedCount: 0, pendingRemaining: pendingEntries.length, columnsReady: false };
+  }
+
+  let syncedCount = 0;
+
+  for (const [debtId, cached] of pendingEntries) {
+    const fallbackDay = cached.payment_days?.[0] ?? 15;
+    const normalized = normalizeDebtSchedule(
+      cached.payment_schedule,
+      cached.payment_days,
+      fallbackDay
+    );
+
+    const { error } = await client
+      .from('kv_debts')
+      .update({
+        payment_schedule: normalized.payment_schedule,
+        payment_days: normalized.payment_days,
+        interest_rate: Number(cached.interest_rate ?? 0),
+        abono_applies_interest: Boolean(cached.abono_applies_interest),
+      })
+      .eq('id', debtId)
+      .eq('user_id', userId);
+
+    if (error) {
+      if (isMissingDebtScheduleColumnError(error)) {
+        // Las columnas SQL aún no existen en Supabase; reintentar luego sin romper la app
+        return {
+          syncedCount,
+          pendingRemaining: pendingEntries.length - syncedCount,
+          columnsReady: false,
+        };
+      }
+      // Error de red/fila eliminada: continuar con el resto sin marcar como sincronizado
+      continue;
+    }
+
+    syncedIds.add(debtId);
+    syncedCount += 1;
+  }
+
+  if (syncedCount > 0) {
+    writeSyncedLocalDebtIds(syncedIds);
+  }
+
+  return {
+    syncedCount,
+    pendingRemaining: Math.max(0, pendingEntries.length - syncedCount),
+    columnsReady: true,
   };
 }
 
@@ -259,6 +399,7 @@ export async function fetchAllKvData(): Promise<{
     : null;
 
   const localDebtSchedules = readLocalDebtSchedules();
+  const syncedLocalDebtIds = readSyncedLocalDebtIds();
 
   return {
     transactions: (txRes.data ?? []).map((row) => ({
@@ -266,7 +407,7 @@ export async function fetchAllKvData(): Promise<{
       amount: Number(row.amount),
     })) as KvTransaction[],
     debts: (debtRes.data ?? []).map((row) =>
-      mapDebtRow(row as Record<string, unknown>, localDebtSchedules)
+      mapDebtRow(row as Record<string, unknown>, localDebtSchedules, syncedLocalDebtIds)
     ),
     loansGiven: (loansRes.data ?? []).map((row) => ({
       ...row,
@@ -439,7 +580,9 @@ export async function createKvDebt(input: NewKvDebtInput): Promise<KvDebt> {
     .select('*')
     .single();
 
+  let usedFallback = false;
   if (error && isMissingDebtScheduleColumnError(error)) {
+    usedFallback = true;
     const retry = await client
       .from('kv_debts')
       .insert(basePayload)
@@ -459,6 +602,7 @@ export async function createKvDebt(input: NewKvDebtInput): Promise<KvDebt> {
     Number(input.interest_rate ?? 0),
     Boolean(input.abono_applies_interest)
   );
+  markLocalDebtSynced(createdId, !usedFallback);
   return mapDebtRow(data as Record<string, unknown>, {
     [createdId]: {
       ...normalized,
@@ -515,7 +659,9 @@ export async function updateKvDebt(
     .select('*')
     .single();
 
+  let usedFallback = false;
   if (error && isMissingDebtScheduleColumnError(error)) {
+    usedFallback = true;
     const fallbackPatch = { ...patch };
     delete fallbackPatch.payment_schedule;
     delete fallbackPatch.payment_days;
@@ -559,9 +705,11 @@ export async function updateKvDebt(
       patch.interest_rate ?? existingLocal?.interest_rate,
       patch.abono_applies_interest ?? existingLocal?.abono_applies_interest
     );
+    markLocalDebtSynced(id, !usedFallback);
   }
   const localMap = readLocalDebtSchedules();
-  return mapDebtRow(data as Record<string, unknown>, localMap);
+  const syncedLocalIds = readSyncedLocalDebtIds();
+  return mapDebtRow(data as Record<string, unknown>, localMap, syncedLocalIds);
 }
 
 export async function deleteKvDebt(id: string): Promise<void> {
@@ -576,6 +724,7 @@ export async function deleteKvDebt(id: string): Promise<void> {
 
   if (error) throw error;
   removeLocalDebtSchedule(id);
+  markLocalDebtSynced(id, false);
 }
 
 export async function createKvSubscription(

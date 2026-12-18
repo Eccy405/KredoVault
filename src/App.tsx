@@ -281,6 +281,7 @@ export default function App() {
     metrics,
     periodPaymentSummary,
     payingKeys,
+    pendingLocalSyncCount,
     loading,
     error,
     refresh,
@@ -315,6 +316,12 @@ export default function App() {
   } = useKredoData({
     userId,
     selectedMonth,
+    onLocalSyncSuccess: (syncedCount) => {
+      showToast(
+        `Sincronización completada: ${syncedCount} ${syncedCount === 1 ? 'deuda local actualizada' : 'deudas locales actualizadas'} en Supabase.`,
+        'success'
+      );
+    },
   });
 
   const {
@@ -586,10 +593,21 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void refresh()}
-                title="Sincronizar con Supabase"
-                className="min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors shrink-0 cursor-pointer"
+                title={
+                  pendingLocalSyncCount > 0
+                    ? `Sincronizar con Supabase (${pendingLocalSyncCount} pendiente(s) · auto-sync 19 dic 00:00)`
+                    : 'Sincronizar con Supabase'
+                }
+                aria-label="Sincronizar con Supabase"
+                className="relative min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-purple-400' : ''}`} />
+                {pendingLocalSyncCount > 0 && !loading && (
+                  <span
+                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-purple-400 ring-2 ring-[#12101c]"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
 
               <button

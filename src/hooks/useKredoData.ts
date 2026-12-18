@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AUTO_SYNC_DEBT_MIGRATION_TARGET,
   createKvDebt,
   createKvLoanGiven,
   createKvSavingsGoal,
@@ -11,6 +12,8 @@ import {
   deleteKvSubscription,
   deleteKvTransaction,
   fetchAllKvData,
+  getPendingLocalDebtSyncCount,
+  syncLocalDebtSchedulesToSupabase,
   updateKvDebt,
   updateKvLoanGiven,
   updateKvSavingsGoal,
@@ -75,6 +78,7 @@ import {
 interface UseKredoDataParams {
   userId: string | null;
   selectedMonth: string; // YYYY-MM
+  onLocalSyncSuccess?: (syncedCount: number) => void;
 }
 
 const STRICT_SUBSCRIPTION_CATEGORY_SET = new Set<string>(
@@ -144,7 +148,7 @@ function computeDebtAfterDelta(
   };
 }
 
-export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
+export function useKredoData({ userId, selectedMonth, onLocalSyncSuccess }: UseKredoDataParams) {
   const [transactions, setTransactions] = useState<KvTransaction[]>([]);
   const [debts, setDebts] = useState<KvDebt[]>([]);
   const [loansGiven, setLoansGiven] = useState<KvLoanGiven[]>([]);
@@ -155,12 +159,17 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [payingKeys, setPayingKeys] = useState<Record<string, boolean>>({});
+  const [pendingLocalSyncCount, setPendingLocalSyncCount] = useState<number>(() =>
+    getPendingLocalDebtSyncCount()
+  );
   const [subscriptionTracking, setSubscriptionTracking] = useState<SubscriptionTrackingStore>(() =>
     readSubscriptionTrackingStore()
   );
 
   const autoRegisteredRef = useRef<Set<string>>(new Set());
   const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const onLocalSyncSuccessRef = useRef(onLocalSyncSuccess);
+  onLocalSyncSuccessRef.current = onLocalSyncSuccess;
 
   const refresh = useCallback(async () => {
     if (!userId) {
@@ -178,6 +187,13 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     setLoading(true);
     setError(null);
     try {
+      // Intenta subir primero los campos locales de kv_debts (payment_schedule, payment_days, interest_rate, abono_applies_interest)
+      const syncResult = await syncLocalDebtSchedulesToSupabase();
+      setPendingLocalSyncCount(syncResult.pendingRemaining);
+      if (syncResult.syncedCount > 0) {
+        onLocalSyncSuccessRef.current?.(syncResult.syncedCount);
+      }
+
       const data = await fetchAllKvData();
       setTransactions(data.transactions);
       setDebts(data.debts);
@@ -198,6 +214,58 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  /**
+   * Programación automática para el 19 de diciembre a las 00:00 (hora local):
+   * activa automáticamente el mismo flujo del botón "Sincronizar" para subir
+   * a Supabase todos los datos locales pendientes de kv_debts en cuanto existan
+   * las columnas SQL, y reintenta al volver a abrir o reconectar la app.
+   */
+  useEffect(() => {
+    if (!userId) return;
+
+    const targetDate = new Date(
+      AUTO_SYNC_DEBT_MIGRATION_TARGET.year,
+      AUTO_SYNC_DEBT_MIGRATION_TARGET.monthIndex,
+      AUTO_SYNC_DEBT_MIGRATION_TARGET.day,
+      AUTO_SYNC_DEBT_MIGRATION_TARGET.hour,
+      AUTO_SYNC_DEBT_MIGRATION_TARGET.minute,
+      AUTO_SYNC_DEBT_MIGRATION_TARGET.second,
+      0
+    );
+    const targetMs = targetDate.getTime();
+    const delayMs = targetMs - Date.now();
+
+    let timerId: number | null = null;
+    if (delayMs > 0 && delayMs <= 7 * 24 * 60 * 60 * 1000) {
+      timerId = window.setTimeout(() => {
+        void refresh();
+      }, delayMs);
+    }
+
+    const triggerIfReady = () => {
+      if (Date.now() >= targetMs && getPendingLocalDebtSyncCount() > 0) {
+        void refresh();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerIfReady();
+      }
+    };
+
+    window.addEventListener('online', triggerIfReady);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+      window.removeEventListener('online', triggerIfReady);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [userId, refresh]);
 
   /**
    * Auto-registro mensual de salario sin duplicados en kv_transactions.
@@ -1463,6 +1531,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     metrics,
     periodPaymentSummary,
     payingKeys,
+    pendingLocalSyncCount,
     loading,
     error,
     refresh,
