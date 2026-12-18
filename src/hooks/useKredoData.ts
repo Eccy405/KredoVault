@@ -15,6 +15,7 @@ import {
   updateKvLoanGiven,
   updateKvSavingsGoal,
   updateKvSubscription,
+  updateKvTransactionCategory,
   upsertKvSalaryConfig,
   upsertKvUserBalances,
 } from '../lib/storage';
@@ -66,7 +67,9 @@ interface UseKredoDataParams {
   selectedMonth: string; // YYYY-MM
 }
 
-const SUBSCRIPTION_CATEGORY_SET = new Set<string>(SUBSCRIPTION_CATEGORIES);
+const STRICT_SUBSCRIPTION_CATEGORY_SET = new Set<string>(
+  SUBSCRIPTION_CATEGORIES.filter((c) => c !== 'Otros')
+);
 
 export function getSubscriptionPaymentDescription(subscriptionName: string): string {
   return `Mensualidad: ${subscriptionName}`;
@@ -250,6 +253,28 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       return created;
     },
     [userId]
+  );
+
+  const updateTransactionCategory = useCallback(
+    async (id: string, nextCategory: string) => {
+      if (!userId || !nextCategory.trim()) return;
+      const trimmed = nextCategory.trim();
+      const prevTx = transactions.find((t) => t.id === id);
+      if (!prevTx || prevTx.category === trimmed) return;
+
+      setTransactions((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, category: trimmed } : t))
+      );
+      try {
+        const updated = await updateKvTransactionCategory(id, trimmed);
+        setTransactions((prev) => prev.map((t) => (t.id === id ? updated : t)));
+        return updated;
+      } catch (err) {
+        setTransactions((prev) => prev.map((t) => (t.id === id ? prevTx : t)));
+        throw err;
+      }
+    },
+    [userId, transactions]
   );
 
   const removeTransaction = useCallback(
@@ -876,7 +901,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     const isSubscriptionTx = (tx: KvTransaction) =>
       tx.type === 'expense' &&
       !isDebtTx(tx) &&
-      (SUBSCRIPTION_CATEGORY_SET.has(tx.category) ||
+      (STRICT_SUBSCRIPTION_CATEGORY_SET.has(tx.category) ||
         (tx.description ?? '').startsWith('Mensualidad:'));
 
     const variableExpenses = monthTx
@@ -1036,6 +1061,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     updateInitialBalance,
     adjustGeneralSavings,
     addTransaction,
+    updateTransactionCategory,
     removeTransaction,
     addDebt,
     editDebt,

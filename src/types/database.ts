@@ -25,6 +25,7 @@ export const EXPENSE_CATEGORIES = [
   'Deudas',
   'Ocio',
   'Ahorro / Metas',
+  'Otros',
 ] as const;
 
 export const INCOME_CATEGORIES = [
@@ -32,6 +33,7 @@ export const INCOME_CATEGORIES = [
   'Freelance',
   'Rendimientos',
   'Otros Ingresos',
+  'Otros',
 ] as const;
 
 export const SUBSCRIPTION_CATEGORIES = [

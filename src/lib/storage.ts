@@ -297,6 +297,25 @@ export async function createKvTransaction(
   return { ...data, amount: Number(data.amount) } as KvTransaction;
 }
 
+export async function updateKvTransactionCategory(
+  id: string,
+  category: string
+): Promise<KvTransaction> {
+  const client = requireSupabase();
+  const userId = await getAuthenticatedUserId();
+
+  const { data, error } = await client
+    .from('kv_transactions')
+    .update({ category })
+    .eq('id', id)
+    .eq('user_id', userId)
+    .select('id, user_id, type, category, description, amount, date, debt_id, created_at')
+    .single();
+
+  if (error) throw error;
+  return { ...data, amount: Number(data.amount) } as KvTransaction;
+}
+
 export async function deleteKvTransaction(id: string): Promise<void> {
   const client = requireSupabase();
   const userId = await getAuthenticatedUserId();

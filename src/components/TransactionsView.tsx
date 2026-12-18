@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Download,
   Filter,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -33,6 +34,7 @@ interface TransactionsViewProps {
   onClearInitialFilter?: () => void;
   onMonthChange: (month: string) => void;
   onAddTransaction: (input: NewKvTransactionInput) => Promise<unknown>;
+  onUpdateTransactionCategory: (id: string, category: string) => Promise<unknown>;
   onDeleteTransaction: (id: string) => Promise<void>;
 }
 
@@ -43,6 +45,7 @@ export function TransactionsView({
   onClearInitialFilter,
   onMonthChange,
   onAddTransaction,
+  onUpdateTransactionCategory,
   onDeleteTransaction,
 }: TransactionsViewProps) {
   const [type, setType] = useState<TransactionType>('expense');
@@ -51,6 +54,8 @@ export function TransactionsView({
   const [description, setDescription] = useState('');
   const [date, setDate] = useState(getTodayISO());
   const [submitting, setSubmitting] = useState(false);
+  const [editingTxId, setEditingTxId] = useState<string | null>(null);
+  const [updatingTxId, setUpdatingTxId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Filters
@@ -83,6 +88,25 @@ export function TransactionsView({
   const handleTypeSwitch = (nextType: TransactionType) => {
     setType(nextType);
     setCategory(nextType === 'expense' ? EXPENSE_CATEGORIES[0] : INCOME_CATEGORIES[0]);
+  };
+
+  const handleCategoryChange = async (tx: KvTransaction, nextCategory: string) => {
+    setErrorMsg(null);
+    if (nextCategory === tx.category) {
+      setEditingTxId(null);
+      return;
+    }
+    setUpdatingTxId(tx.id);
+    try {
+      await onUpdateTransactionCategory(tx.id, nextCategory);
+      setEditingTxId(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo actualizar la categoría del movimiento.'
+      );
+    } finally {
+      setUpdatingTxId(null);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -224,7 +248,7 @@ export function TransactionsView({
                 key={cat}
                 type="button"
                 onClick={() => setCategory(cat)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+                className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
                   category === cat
                     ? 'bg-purple-600/30 border-purple-400 text-white'
                     : 'bg-[#0b0a12] border-zinc-800 text-zinc-400 hover:border-purple-500/40 hover:text-zinc-200'
@@ -381,12 +405,21 @@ export function TransactionsView({
           <div className="divide-y divide-zinc-800/70">
             {filteredTransactions.map((tx) => {
               const isIncome = tx.type === 'income';
+              const isEditingCat = editingTxId === tx.id;
+              const isUpdatingCat = updatingTxId === tx.id;
+              const rowCategoryOptions = Array.from(
+                new Set<string>([
+                  ...(isIncome ? INCOME_CATEGORIES : EXPENSE_CATEGORIES),
+                  tx.category,
+                ])
+              );
+
               return (
                 <div
                   key={tx.id}
                   className="p-4 flex items-center justify-between gap-3 hover:bg-purple-500/[0.04] transition-colors"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
                     <div
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                         isIncome
@@ -400,22 +433,58 @@ export function TransactionsView({
                         <ArrowDownCircle className="w-5 h-5" />
                       )}
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-white truncate">
                         {tx.description || tx.category}
                       </p>
-                      <div className="flex items-center gap-2 text-xs text-zinc-400 mt-0.5 flex-wrap">
-                        <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-300">
-                          {tx.category}
-                        </span>
+                      <div className="flex items-center gap-2 text-xs text-zinc-400 mt-1 flex-wrap">
+                        {isEditingCat ? (
+                          <div className="inline-flex items-center gap-1.5 max-w-full">
+                            <select
+                              aria-label="Cambiar categoría"
+                              disabled={isUpdatingCat}
+                              value={tx.category}
+                              onChange={(e) => void handleCategoryChange(tx, e.target.value)}
+                              className="vault-input min-h-[36px] rounded-lg px-2 py-1 text-xs text-white max-w-[170px] cursor-pointer"
+                            >
+                              {rowCategoryOptions.map((cat) => (
+                                <option
+                                  key={cat}
+                                  value={cat}
+                                  className="bg-[#12101c] text-white"
+                                >
+                                  {cat}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setEditingTxId(null)}
+                              title="Cancelar cambio"
+                              className="p-1.5 rounded-lg text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setEditingTxId(tx.id)}
+                            title="Cambiar categoría"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 hover:border-purple-500/50 text-zinc-300 hover:text-purple-200 transition-colors cursor-pointer"
+                          >
+                            <span>{tx.category}</span>
+                            <Pencil className="w-2.5 h-2.5 opacity-70" />
+                          </button>
+                        )}
                         <span>{formatShortDate(tx.date)}</span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                     <span
-                      className={`text-sm sm:text-base font-bold ${
+                      className={`text-sm sm:text-base font-bold tabular-nums ${
                         isIncome ? 'text-emerald-400' : 'text-zinc-100'
                       }`}
                     >
@@ -426,7 +495,7 @@ export function TransactionsView({
                       type="button"
                       onClick={() => void onDeleteTransaction(tx.id)}
                       title="Eliminar movimiento"
-                      className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

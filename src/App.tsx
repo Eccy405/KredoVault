@@ -264,6 +264,7 @@ export default function App() {
     updateInitialBalance,
     adjustGeneralSavings,
     addTransaction,
+    updateTransactionCategory,
     removeTransaction,
     addDebt,
     editDebt,
@@ -589,6 +590,7 @@ export default function App() {
                 }}
                 onMonthChange={setSelectedMonth}
                 onAddTransaction={addTransaction}
+                onUpdateTransactionCategory={updateTransactionCategory}
                 onDeleteTransaction={removeTransaction}
               />
             )}
