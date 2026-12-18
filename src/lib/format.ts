@@ -1,5 +1,3 @@
-import type { KvTransaction } from '../types/database';
-
 /**
  * Formatea un valor numérico en formato colombiano estándar:
  * Ej: 150000 -> "$ 150.000 COP"
@@ -132,47 +130,4 @@ export function getDaysUntilBillingDay(billingDay: number): number {
 
   const diffMs = target.getTime() - today.getTime();
   return Math.round(diffMs / (1000 * 60 * 60 * 24));
-}
-
-/**
- * Genera y descarga un archivo CSV compatible con Microsoft Excel (UTF-8 con BOM y separador ';').
- */
-export function exportTransactionsToExcelCSV(
-  transactions: KvTransaction[],
-  filenamePrefix = 'kredovault-movimientos'
-): void {
-  const headers = ['Fecha', 'Tipo', 'Categoría', 'Descripción', 'Monto (COP)', 'Formato COP'];
-
-  const escapeCell = (val: string | number): string => {
-    const str = String(val ?? '');
-    if (str.includes(';') || str.includes('"') || str.includes('\n')) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-
-  const rows = transactions.map((tx) => [
-    tx.date,
-    tx.type === 'income' ? 'Ingreso' : 'Egreso',
-    tx.category,
-    tx.description || '-',
-    tx.type === 'income' ? Math.round(tx.amount) : -Math.round(tx.amount),
-    formatCOP(tx.type === 'income' ? tx.amount : -tx.amount),
-  ]);
-
-  const csvContent =
-    '\uFEFF' +
-    [headers, ...rows]
-      .map((row) => row.map(escapeCell).join(';'))
-      .join('\r\n');
-
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${filenamePrefix}-${getTodayISO()}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
 }

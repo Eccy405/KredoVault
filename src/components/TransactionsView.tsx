@@ -11,12 +11,12 @@ import {
   X,
 } from 'lucide-react';
 import {
-  exportTransactionsToExcelCSV,
   formatCOP,
   formatShortDate,
   getTodayISO,
   parseCOPInput,
 } from '../lib/format';
+import { exportTransactionsToExcelXLSX } from '../lib/excelExport';
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
@@ -54,6 +54,7 @@ export function TransactionsView({
   const [description, setDescription] = useState('');
   const [date, setDate] = useState(getTodayISO());
   const [submitting, setSubmitting] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
   const [updatingTxId, setUpdatingTxId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -106,6 +107,21 @@ export function TransactionsView({
       );
     } finally {
       setUpdatingTxId(null);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (filteredTransactions.length === 0 || exportingExcel) return;
+    setErrorMsg(null);
+    setExportingExcel(true);
+    try {
+      await exportTransactionsToExcelXLSX(filteredTransactions, selectedMonth || undefined);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo generar el archivo Excel (.xlsx).'
+      );
+    } finally {
+      setExportingExcel(false);
     }
   };
 
@@ -184,17 +200,12 @@ export function TransactionsView({
 
         <button
           type="button"
-          onClick={() =>
-            exportTransactionsToExcelCSV(
-              filteredTransactions,
-              `kredovault-${selectedMonth || 'todos'}`
-            )
-          }
-          disabled={filteredTransactions.length === 0}
-          className="self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold border border-purple-500/40 bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 transition-colors inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          onClick={() => void handleExportExcel()}
+          disabled={filteredTransactions.length === 0 || exportingExcel}
+          className="min-h-[44px] self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold border border-purple-500/40 bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 transition-colors inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
         >
-          <Download className="w-4 h-4" />
-          Exportar CSV (Excel)
+          <Download className="w-4 h-4 shrink-0" />
+          {exportingExcel ? 'Generando Excel...' : 'Exportar Excel (.xlsx)'}
         </button>
       </div>
 
