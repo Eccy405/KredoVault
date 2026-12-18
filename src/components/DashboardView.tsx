@@ -23,6 +23,7 @@ import {
   formatShortDate,
   parseCOPInput,
 } from '../lib/format';
+import { computeDebtProgress } from '../lib/debts';
 import { getNextUpcomingSalaryPayment } from '../lib/salary';
 import {
   getSubscriptionGroup,
@@ -1022,11 +1023,8 @@ export function DashboardView({
                 const dueAmount =
                   debtStatus?.perPaymentAmount ??
                   Math.min(debt.monthly_payment, debt.remaining_amount);
-                const paidDebtAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
-                const debtProgress =
-                  debt.total_amount > 0
-                    ? Math.min(100, Math.round((paidDebtAmount / debt.total_amount) * 100))
-                    : 0;
+                const debtProgressMetrics = computeDebtProgress(debt);
+                const debtProgress = debtProgressMetrics.percentage;
 
                 return (
                   <div
@@ -1086,14 +1084,15 @@ export function DashboardView({
                         <span className="tabular-nums">
                           Cuotas:{' '}
                           <strong className="text-purple-300">
-                            {debt.paid_installments} / {debt.total_installments}
+                            {debtProgressMetrics.paidInstallments} /{' '}
+                            {debtProgressMetrics.totalInstallments}
                           </strong>{' '}
                           ({debtProgress}%)
                         </span>
                       </div>
                       <div className="h-1.5 w-full rounded-full bg-zinc-900 overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-gradient-to-r from-purple-600 to-fuchsia-400"
+                          className="h-full rounded-full bg-gradient-to-r from-purple-600 to-fuchsia-400 transition-[width] duration-300 ease-out"
                           style={{ width: `${debtProgress}%` }}
                         />
                       </div>

@@ -25,6 +25,7 @@ import {
   parseCOPInput,
 } from '../lib/format';
 import {
+  computeDebtProgress,
   DEBT_SCHEDULE_OPTIONS,
   generateDebtInstallmentSchedule,
   getDebtPaymentsPerMonth,
@@ -1113,7 +1114,14 @@ export function DebtsView({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {debts.map((debt) => {
-                const isPaidOff = debt.status === 'paid' || debt.remaining_amount <= 0;
+                const progressMetrics = computeDebtProgress(debt);
+                const {
+                  isPaidOff,
+                  paidAmount,
+                  percentage: progress,
+                  paidInstallments: displayPaidInstallments,
+                  totalInstallments: displayTotalInstallments,
+                } = progressMetrics;
                 const debtStatus = debtStatusById.get(debt.id);
                 const inGrace = !isPaidOff && (debtStatus?.isInGracePeriod ?? isDebtInGracePeriod(debt, selectedMonth));
                 const paidCount = debtStatus?.paidCount ?? 0;
@@ -1121,18 +1129,13 @@ export function DebtsView({
                 const paidThisMonth = debtStatus?.isFullyPaid ?? false;
                 const scheduleLabel = debtStatus?.scheduleLabel ?? `Día ${debt.due_day}`;
                 const isPayingThis = Boolean(payingKeys[`debt:${debt.id}`]);
-                const paidAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
-                const progress =
-                  debt.total_amount > 0
-                    ? Math.min(100, Math.round((paidAmount / debt.total_amount) * 100))
-                    : 100;
 
                 const isExpanded = Boolean(expandedDebtIds[debt.id]);
                 const debtTxs = debtTransactionsById.get(debt.id) ?? [];
-                const totalSlots = Math.max(1, debt.total_installments, debt.paid_installments);
+                const totalSlots = Math.max(1, displayTotalInstallments, displayPaidInstallments);
                 const paidSlotsCount = isPaidOff
                   ? totalSlots
-                  : Math.min(totalSlots, Math.max(debt.paid_installments, debtTxs.length));
+                  : Math.min(totalSlots, Math.max(displayPaidInstallments, debtTxs.length));
                 const pendingSlotsCount = Math.max(0, totalSlots - paidSlotsCount);
 
                 // Construir mapa cuota # -> transacción real cuando el historial esté expandido
@@ -1398,7 +1401,7 @@ export function DebtsView({
                         </div>
                         <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
                           <div
-                            className="h-full rounded-full bg-gradient-to-r from-purple-600 to-fuchsia-400"
+                            className="h-full rounded-full bg-gradient-to-r from-purple-600 to-fuchsia-400 transition-[width] duration-300 ease-out"
                             style={{ width: `${progress}%` }}
                           />
                         </div>
@@ -1412,7 +1415,7 @@ export function DebtsView({
                         <span>
                           Cuotas:{' '}
                           <strong className="text-zinc-200">
-                            {debt.paid_installments} / {debt.total_installments}
+                            {displayPaidInstallments} / {displayTotalInstallments}
                           </strong>
                         </span>
                       </div>

@@ -305,26 +305,44 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   const addTransaction = useCallback(
     async (input: NewKvTransactionInput) => {
       if (!userId) return;
-      const created = await createKvTransaction(input);
-      setTransactions((prev) =>
-        [created, ...prev].sort((a, b) => b.date.localeCompare(a.date))
-      );
+      const linkedDebt =
+        input.type === 'expense' && input.debt_id
+          ? debts.find((d) => d.id === input.debt_id) ?? null
+          : null;
+      const prevDebtSnapshot = linkedDebt;
+      const debtPatch = linkedDebt ? computeDebtAfterDelta(linkedDebt, input.amount) : null;
 
-      // Sincronización bidireccional: si el egreso está vinculado a una deuda, actualiza kv_debts
-      if (created.type === 'expense' && created.debt_id) {
-        const linkedDebt = debts.find((d) => d.id === created.debt_id);
-        if (linkedDebt) {
-          const patch = computeDebtAfterDelta(linkedDebt, created.amount);
-          const updatedDebt = await updateKvDebt(linkedDebt.id, patch);
+      // Actualización optimista inmediata en la deuda vinculada (mismo render)
+      if (linkedDebt && debtPatch) {
+        setDebts((prev) =>
+          prev.map((d) => (d.id === linkedDebt.id ? { ...d, ...debtPatch } : d))
+        );
+      }
+
+      try {
+        const created = await createKvTransaction(input);
+        setTransactions((prev) =>
+          [created, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+        );
+
+        if (linkedDebt && debtPatch) {
+          const updatedDebt = await updateKvDebt(linkedDebt.id, debtPatch);
           setDebts((prev) =>
             prev
               .map((d) => (d.id === linkedDebt.id ? updatedDebt : d))
               .sort((a, b) => a.due_day - b.due_day)
           );
         }
-      }
 
-      return created;
+        return created;
+      } catch (err) {
+        if (prevDebtSnapshot) {
+          setDebts((prev) =>
+            prev.map((d) => (d.id === prevDebtSnapshot.id ? prevDebtSnapshot : d))
+          );
+        }
+        throw err;
+      }
     },
     [userId, debts]
   );
@@ -417,14 +435,24 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     async (id: string) => {
       if (!userId) return;
       const targetTx = transactions.find((t) => t.id === id);
-      await deleteKvTransaction(id);
-      setTransactions((prev) => prev.filter((t) => t.id !== id));
+      const linkedDebt =
+        targetTx && targetTx.type === 'expense' && targetTx.debt_id
+          ? debts.find((d) => d.id === targetTx.debt_id) ?? null
+          : null;
+      const revertPatch =
+        linkedDebt && targetTx ? computeDebtAfterDelta(linkedDebt, -targetTx.amount) : null;
 
-      // Sincronización bidireccional: si el egreso borrado estaba ligado a una deuda, revertir en kv_debts
-      if (targetTx && targetTx.type === 'expense' && targetTx.debt_id) {
-        const linkedDebt = debts.find((d) => d.id === targetTx.debt_id);
-        if (linkedDebt) {
-          const revertPatch = computeDebtAfterDelta(linkedDebt, -targetTx.amount);
+      // Actualización optimista inmediata en movimientos y deuda vinculada
+      setTransactions((prev) => prev.filter((t) => t.id !== id));
+      if (linkedDebt && revertPatch) {
+        setDebts((prev) =>
+          prev.map((d) => (d.id === linkedDebt.id ? { ...d, ...revertPatch } : d))
+        );
+      }
+
+      try {
+        await deleteKvTransaction(id);
+        if (linkedDebt && revertPatch) {
           const updatedDebt = await updateKvDebt(linkedDebt.id, revertPatch);
           setDebts((prev) =>
             prev
@@ -432,6 +460,17 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
               .sort((a, b) => a.due_day - b.due_day)
           );
         }
+      } catch (err) {
+        // Revertir estado optimista si falla Supabase
+        if (targetTx) {
+          setTransactions((prev) =>
+            [targetTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+          );
+        }
+        if (linkedDebt) {
+          setDebts((prev) => prev.map((d) => (d.id === linkedDebt.id ? linkedDebt : d)));
+        }
+        throw err;
       }
     },
     [userId, transactions, debts]
@@ -491,13 +530,34 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
         normalizedPatch.status = 'active';
       }
 
-      const updated = await updateKvDebt(id, normalizedPatch);
-      setDebts((prev) =>
-        prev
-          .map((d) => (d.id === id ? updated : d))
-          .sort((a, b) => a.due_day - b.due_day)
-      );
-      return updated;
+      // Actualización optimista inmediata para barra de progreso y calendario
+      if (existing) {
+        const optimisticDebt: KvDebt = { ...existing, ...normalizedPatch };
+        setDebts((prev) =>
+          prev
+            .map((d) => (d.id === id ? optimisticDebt : d))
+            .sort((a, b) => a.due_day - b.due_day)
+        );
+      }
+
+      try {
+        const updated = await updateKvDebt(id, normalizedPatch);
+        setDebts((prev) =>
+          prev
+            .map((d) => (d.id === id ? updated : d))
+            .sort((a, b) => a.due_day - b.due_day)
+        );
+        return updated;
+      } catch (err) {
+        if (existing) {
+          setDebts((prev) =>
+            prev
+              .map((d) => (d.id === id ? existing : d))
+              .sort((a, b) => a.due_day - b.due_day)
+          );
+        }
+        throw err;
+      }
     },
     [userId, debts]
   );

@@ -129,6 +129,70 @@ export function normalizeDebtSchedule(
   };
 }
 
+export interface DebtProgressMetrics {
+  isPaidOff: boolean;
+  paidInstallments: number;
+  totalInstallments: number;
+  paidAmount: number;
+  totalAmount: number;
+  percentage: number; // 0..100
+}
+
+/**
+ * Fuente única de verdad para el progreso de una deuda.
+ * Prioriza las cuotas reales (`paid_installments / total_installments`) y suma
+ * fracción proporcional si existe un abono parcial adelantado hacia la siguiente cuota.
+ */
+export function computeDebtProgress(
+  debt: Pick<
+    KvDebt,
+    | 'total_amount'
+    | 'remaining_amount'
+    | 'monthly_payment'
+    | 'total_installments'
+    | 'paid_installments'
+    | 'status'
+  >
+): DebtProgressMetrics {
+  const totalAmount = Math.max(0, debt.total_amount);
+  const remaining = Math.max(0, debt.remaining_amount);
+  const totalInstallments = Math.max(1, debt.total_installments);
+  const isPaidOff = debt.status === 'paid' || remaining <= 0;
+  const paidInstallments = isPaidOff
+    ? totalInstallments
+    : Math.min(totalInstallments, Math.max(0, debt.paid_installments));
+  const paidAmount = Math.max(0, Math.min(totalAmount, totalAmount - remaining));
+
+  let percentage: number;
+  if (isPaidOff) {
+    percentage = 100;
+  } else if (debt.total_installments > 0) {
+    let effectiveInstallments = paidInstallments;
+    if (debt.monthly_payment > 0) {
+      const expectedPaidForInstallments = paidInstallments * debt.monthly_payment;
+      if (paidAmount > expectedPaidForInstallments) {
+        const partialFraction = Math.min(
+          0.99,
+          (paidAmount - expectedPaidForInstallments) / debt.monthly_payment
+        );
+        effectiveInstallments = Math.min(totalInstallments, paidInstallments + partialFraction);
+      }
+    }
+    percentage = Math.round((effectiveInstallments / totalInstallments) * 100);
+  } else {
+    percentage = totalAmount > 0 ? Math.round((paidAmount / totalAmount) * 100) : 0;
+  }
+
+  return {
+    isPaidOff,
+    paidInstallments,
+    totalInstallments,
+    paidAmount,
+    totalAmount,
+    percentage: Math.min(100, Math.max(0, percentage)),
+  };
+}
+
 export function getDebtPaymentsPerMonth(
   schedule: DebtPaymentSchedule,
   paymentDays: number[],
