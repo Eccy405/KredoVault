@@ -532,6 +532,7 @@ export default function App() {
               <DebtsView
                 debts={debts}
                 loansGiven={loansGiven}
+                transactions={transactions}
                 salaryConfig={salaryConfig}
                 debtStatusById={periodPaymentSummary.debtStatusById}
                 payingKeys={payingKeys}
@@ -551,6 +552,7 @@ export default function App() {
             {activeTab === 'subscriptions' && (
               <SubscriptionsView
                 subscriptions={subscriptions}
+                transactions={transactions}
                 subscriptionStatusById={periodPaymentSummary.subscriptionStatusById}
                 payingKeys={payingKeys}
                 activeSubTab={subscriptionsSubTab}

@@ -265,3 +265,8 @@ export function getNextSubscriptionBillingInfo(
     scheduleLabel: `Día ${sub.billing_day} de cada mes`,
   };
 }
+
+export function getSubscriptionPaymentDescription(subscriptionName: string): string {
+  return `Mensualidad: ${subscriptionName}`;
+}
+

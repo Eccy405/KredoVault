@@ -4,9 +4,12 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   CreditCard,
   HandCoins,
+  History,
   Pencil,
   Plus,
   RotateCcw,
@@ -18,6 +21,7 @@ import {
   DEBT_SCHEDULE_OPTIONS,
   getDebtPaymentsPerMonth,
   getDebtScheduledDatesForMonth,
+  getUpcomingDebtInstallmentDates,
   sanitizePaymentDays,
 } from '../lib/debts';
 import { addMonthsToTodayISO, isDebtInGracePeriod } from '../lib/subscriptions';
@@ -28,6 +32,7 @@ import type {
   KvDebt,
   KvLoanGiven,
   KvSalaryConfig,
+  KvTransaction,
   NewKvDebtInput,
   NewKvLoanGivenInput,
 } from '../types/database';
@@ -35,6 +40,7 @@ import type {
 interface DebtsViewProps {
   debts: KvDebt[];
   loansGiven: KvLoanGiven[];
+  transactions: KvTransaction[];
   salaryConfig: KvSalaryConfig | null;
   debtStatusById: Map<string, DebtPeriodStatus>;
   payingKeys: Record<string, boolean>;
@@ -76,9 +82,18 @@ interface DebtsViewProps {
   onDeleteLoanGiven: (id: string) => Promise<void>;
 }
 
+function formatDayMonthCompact(isoDate: string, currentYear: string): string {
+  const short = formatShortDate(isoDate); // ej. "15 dic 2026"
+  if (isoDate.startsWith(currentYear)) {
+    return short.replace(/\s\d{4}$/, '');
+  }
+  return short;
+}
+
 export function DebtsView({
   debts,
   loansGiven,
+  transactions,
   salaryConfig,
   debtStatusById,
   payingKeys,
@@ -129,8 +144,32 @@ export function DebtsView({
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [expandedDebtIds, setExpandedDebtIds] = useState<Record<string, boolean>>({});
 
   const todayISO = getTodayISO();
+  const currentYear = todayISO.slice(0, 4);
+
+  const toggleExpandDebt = (debtId: string) => {
+    setExpandedDebtIds((prev) => ({ ...prev, [debtId]: !prev[debtId] }));
+  };
+
+  // Historial real de pagos agrupado por debt_id (ordenado cronológicamente)
+  const debtTransactionsById = useMemo(() => {
+    const map = new Map<string, KvTransaction[]>();
+    for (const tx of transactions) {
+      if (tx.type !== 'expense' || !tx.debt_id) continue;
+      const list = map.get(tx.debt_id);
+      if (list) list.push(tx);
+      else map.set(tx.debt_id, [tx]);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => {
+        const byDate = a.date.localeCompare(b.date);
+        return byDate !== 0 ? byDate : a.created_at.localeCompare(b.created_at);
+      });
+    }
+    return map;
+  }, [transactions]);
 
   const formPaymentsPerMonth = useMemo(
     () => getDebtPaymentsPerMonth(paymentSchedule, selectedDays, salaryConfig),
@@ -926,16 +965,116 @@ export function DebtsView({
                     ? Math.min(100, Math.round((paidAmount / debt.total_amount) * 100))
                     : 100;
 
+                const isExpanded = Boolean(expandedDebtIds[debt.id]);
+                const debtTxs = debtTransactionsById.get(debt.id) ?? [];
+                const totalSlots = Math.max(1, debt.total_installments, debt.paid_installments);
+                const paidSlotsCount = isPaidOff
+                  ? totalSlots
+                  : Math.min(totalSlots, Math.max(debt.paid_installments, debtTxs.length));
+                const pendingSlotsCount = Math.max(0, totalSlots - paidSlotsCount);
+
+                // Construir mapa cuota # -> transacción real cuando el historial esté expandido
+                const installmentTiles = isExpanded
+                  ? (() => {
+                      const txBySlot = new Map<number, KvTransaction>();
+                      const unmatchedTxs: KvTransaction[] = [];
+
+                      for (const tx of debtTxs) {
+                        const match = (tx.description ?? '').match(/cuota\s*#(\d+)/i);
+                        const parsedNum = match ? Number(match[1]) : NaN;
+                        if (
+                          Number.isInteger(parsedNum) &&
+                          parsedNum >= 1 &&
+                          parsedNum <= totalSlots &&
+                          !txBySlot.has(parsedNum)
+                        ) {
+                          txBySlot.set(parsedNum, tx);
+                        } else {
+                          unmatchedTxs.push(tx);
+                        }
+                      }
+
+                      // Ubicar transacciones sin número explícito al final del bloque de cuotas pagadas
+                      const preExistingOffset = Math.max(
+                        0,
+                        paidSlotsCount - debtTxs.length
+                      );
+                      let cursor = preExistingOffset + 1;
+                      for (const tx of unmatchedTxs) {
+                        while (txBySlot.has(cursor) && cursor <= totalSlots) {
+                          cursor += 1;
+                        }
+                        if (cursor <= totalSlots) {
+                          txBySlot.set(cursor, tx);
+                          cursor += 1;
+                        }
+                      }
+
+                      const estimatedDates = getUpcomingDebtInstallmentDates(
+                        debt,
+                        salaryConfig,
+                        pendingSlotsCount,
+                        paidCount
+                      );
+
+                      const tiles: Array<{
+                        number: number;
+                        status: 'paid' | 'grace' | 'pending';
+                        dateLabel: string;
+                        amount?: number;
+                      }> = [];
+
+                      let pendingIdx = 0;
+                      for (let num = 1; num <= totalSlots; num++) {
+                        const matchedTx = txBySlot.get(num);
+                        const isPaidSlot = Boolean(matchedTx) || num <= paidSlotsCount;
+
+                        if (isPaidSlot) {
+                          tiles.push({
+                            number: num,
+                            status: 'paid',
+                            dateLabel: matchedTx
+                              ? formatDayMonthCompact(matchedTx.date, currentYear)
+                              : 'Previo al historial',
+                            amount: matchedTx?.amount,
+                          });
+                        } else {
+                          const estISO = estimatedDates[pendingIdx];
+                          pendingIdx += 1;
+                          tiles.push({
+                            number: num,
+                            status: inGrace ? 'grace' : 'pending',
+                            dateLabel: estISO
+                              ? `Est. ${formatDayMonthCompact(estISO, currentYear)}`
+                              : 'Por programar',
+                          });
+                        }
+                      }
+                      return tiles;
+                    })()
+                  : [];
+
                 return (
                   <article
                     key={debt.id}
-                    className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-4 ${
+                    className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-4 transition-colors ${
                       inGrace ? 'border-sky-500/35' : ''
-                    }`}
+                    } ${isExpanded ? 'border-purple-500/50' : ''}`}
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
-                        <div className="space-y-1 min-w-0">
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => toggleExpandDebt(debt.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              toggleExpandDebt(debt.id);
+                            }
+                          }}
+                          className="space-y-1 min-w-0 flex-1 cursor-pointer focus:outline-none"
+                        >
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="text-base font-bold text-white">{debt.name}</h3>
                             {isPaidOff ? (
@@ -973,7 +1112,10 @@ export function DebtsView({
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            onClick={() => openEditDebtForm(debt)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditDebtForm(debt);
+                            }}
                             title="Editar deuda"
                             className="p-2 rounded-lg text-zinc-400 hover:text-purple-300 hover:bg-purple-500/10 transition-colors cursor-pointer"
                           >
@@ -981,7 +1123,10 @@ export function DebtsView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void onDeleteDebt(debt.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onDeleteDebt(debt.id);
+                            }}
                             title="Eliminar deuda"
                             className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                           >
@@ -1040,12 +1185,102 @@ export function DebtsView({
                           </strong>
                         </span>
                       </div>
+
+                      {/* Botón desplegable de Cuadrícula de Cuotas / Historial */}
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleExpandDebt(debt.id)}
+                        className="min-h-[44px] w-full px-3 py-2 rounded-xl bg-[#0b0a12] border border-purple-500/20 hover:border-purple-400/50 text-xs font-semibold text-zinc-200 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                          <History className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                          <span className="truncate">
+                            {isExpanded ? 'Ocultar cuotas e historial' : 'Ver cuotas / historial'}
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] text-purple-300 shrink-0">
+                          {paidSlotsCount}/{totalSlots}
+                          {isExpanded ? (
+                            <ChevronUp className="w-4 h-4" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4" />
+                          )}
+                        </span>
+                      </button>
+
+                      {/* Panel desplegable: Calendario / Cuadrícula de Cuotas */}
+                      {isExpanded && (
+                        <div className="rounded-xl bg-[#0b0a12] border border-purple-500/25 p-3 space-y-3">
+                          <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                            <span className="font-semibold text-zinc-200">
+                              <strong className="text-emerald-400">{paidSlotsCount}</strong> de{' '}
+                              <strong className="text-white">{totalSlots}</strong> pagadas ·{' '}
+                              <strong className="text-purple-300">{pendingSlotsCount}</strong>{' '}
+                              {pendingSlotsCount === 1 ? 'pendiente' : 'pendientes'}
+                            </span>
+                            {debtTxs.length > 0 && (
+                              <span className="text-[11px] text-zinc-400">
+                                {debtTxs.length}{' '}
+                                {debtTxs.length === 1 ? 'pago registrado' : 'pagos registrados'}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-64 overflow-y-auto pr-0.5">
+                            {installmentTiles.map((tile) => (
+                              <div
+                                key={tile.number}
+                                className={`rounded-xl border p-2.5 flex flex-col justify-between gap-1 min-w-0 ${
+                                  tile.status === 'paid'
+                                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
+                                    : tile.status === 'grace'
+                                      ? 'bg-sky-500/10 border-sky-400/35 text-sky-100'
+                                      : 'bg-[#12101c] border-zinc-800/90 text-zinc-300'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-xs font-bold tabular-nums">
+                                    #{tile.number}
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
+                                      tile.status === 'paid'
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : tile.status === 'grace'
+                                          ? 'bg-sky-500/20 text-sky-300'
+                                          : 'bg-zinc-800 text-zinc-400'
+                                    }`}
+                                  >
+                                    {tile.status === 'paid'
+                                      ? 'Pagada'
+                                      : tile.status === 'grace'
+                                        ? 'Gracia'
+                                        : 'Pendiente'}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] font-medium truncate opacity-90">
+                                  {tile.dateLabel}
+                                </p>
+                                {tile.amount != null && (
+                                  <p className="text-[10px] text-emerald-300/90 tabular-nums truncate">
+                                    {formatCOP(tile.amount, false)}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <button
                       type="button"
                       disabled={isPaidOff || isPayingThis}
-                      onClick={() => void handlePayDebt(debt)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePayDebt(debt);
+                      }}
                       className="neon-button min-h-[44px] w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
                       {isPaidOff

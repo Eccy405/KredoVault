@@ -3,7 +3,10 @@ import {
   Calendar,
   CalendarSync,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  History,
   Home,
   Info,
   PauseCircle,
@@ -15,17 +18,19 @@ import {
   Trash2,
   Wifi,
 } from 'lucide-react';
-import { formatCOP, formatShortDate, parseCOPInput } from '../lib/format';
+import { formatCOP, formatShortDate, getTodayISO, parseCOPInput } from '../lib/format';
 import {
   addMonthsToTodayISO,
   getBillingCycleLabel,
   getPaymentsPerMonth,
   getSubscriptionGroup,
+  getSubscriptionPaymentDescription,
   isMultiPaymentCycle,
 } from '../lib/subscriptions';
 import type {
   BillingCycle,
   KvSubscription,
+  KvTransaction,
   NewKvSubscriptionInput,
   SubscriptionCategory,
   SubscriptionPeriodStatus,
@@ -34,6 +39,7 @@ import type {
 
 interface SubscriptionsViewProps {
   subscriptions: KvSubscription[];
+  transactions: KvTransaction[];
   subscriptionStatusById: Map<string, SubscriptionPeriodStatus>;
   payingKeys: Record<string, boolean>;
   activeSubTab: SubscriptionsSubTab;
@@ -60,8 +66,17 @@ interface SubscriptionsViewProps {
   onDeleteSubscription: (id: string) => Promise<void>;
 }
 
+function formatDayMonthCompact(isoDate: string, currentYear: string): string {
+  const short = formatShortDate(isoDate);
+  if (isoDate.startsWith(currentYear)) {
+    return short.replace(/\s\d{4}$/, '');
+  }
+  return short;
+}
+
 export function SubscriptionsView({
   subscriptions,
+  transactions,
   subscriptionStatusById,
   payingKeys,
   activeSubTab,
@@ -86,6 +101,43 @@ export function SubscriptionsView({
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [expandedSubIds, setExpandedSubIds] = useState<Record<string, boolean>>({});
+
+  const currentYear = getTodayISO().slice(0, 4);
+
+  const toggleExpandSub = (subId: string) => {
+    setExpandedSubIds((prev) => ({ ...prev, [subId]: !prev[subId] }));
+  };
+
+  // Historial real de pagos por mensualidad desde kv_transactions (ordenado cronológicamente)
+  const subTransactionsById = useMemo(() => {
+    const map = new Map<string, KvTransaction[]>();
+    const expenseTxs = transactions.filter((tx) => tx.type === 'expense');
+
+    for (const sub of subscriptions) {
+      const exactDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
+      const lowerName = sub.name.trim().toLowerCase();
+
+      const matched = expenseTxs
+        .filter((tx) => {
+          const desc = (tx.description ?? '').trim().toLowerCase();
+          if (desc === exactDesc) return true;
+          return (
+            lowerName.length >= 3 &&
+            tx.category === sub.category &&
+            desc.includes(lowerName)
+          );
+        })
+        .sort((a, b) => {
+          const byDate = a.date.localeCompare(b.date);
+          return byDate !== 0 ? byDate : a.created_at.localeCompare(b.created_at);
+        });
+
+      map.set(sub.id, matched);
+    }
+
+    return map;
+  }, [subscriptions, transactions]);
 
   // Clasificación en los 3 grupos financieros
   const groupedLists = useMemo(() => {
@@ -716,18 +768,31 @@ export function SubscriptionsView({
 
             const countdownUrgent = sub.is_active && daysUntil <= 5;
             const isCombo = sub.category === 'Combo Celular + Internet/TV';
+            const isExpanded = Boolean(expandedSubIds[sub.id]);
+            const subHistory = subTransactionsById.get(sub.id) ?? [];
 
             return (
               <article
                 key={sub.id}
-                className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-4 transition-opacity ${
+                className={`vault-card rounded-2xl p-5 flex flex-col justify-between gap-4 transition-colors ${
                   sub.is_active ? 'opacity-100' : 'opacity-65'
-                }`}
+                } ${isExpanded ? 'border-purple-500/50' : ''}`}
               >
                 <div className="space-y-3">
                   {/* Top Row */}
                   <div className="flex items-start justify-between gap-3">
-                    <div className="space-y-1.5 min-w-0">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => toggleExpandSub(sub.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleExpandSub(sub.id);
+                        }
+                      }}
+                      className="space-y-1.5 min-w-0 flex-1 cursor-pointer focus:outline-none"
+                    >
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-base font-bold text-white truncate">{sub.name}</h3>
                         {sub.is_active ? (
@@ -807,7 +872,10 @@ export function SubscriptionsView({
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => openEditForm(sub)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEditForm(sub);
+                        }}
                         title="Editar"
                         className="p-2 rounded-lg text-zinc-400 hover:text-purple-300 hover:bg-purple-500/10 transition-colors cursor-pointer"
                       >
@@ -816,7 +884,10 @@ export function SubscriptionsView({
                       <button
                         type="button"
                         disabled={togglingId === sub.id}
-                        onClick={() => void handleToggle(sub)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggle(sub);
+                        }}
                         title={sub.is_active ? 'Pausar' : 'Reactivar'}
                         className="p-2 rounded-lg text-zinc-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors disabled:opacity-40 cursor-pointer"
                       >
@@ -828,7 +899,10 @@ export function SubscriptionsView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void onDeleteSubscription(sub.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onDeleteSubscription(sub.id);
+                        }}
                         title="Eliminar"
                         className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                       >
@@ -889,6 +963,69 @@ export function SubscriptionsView({
                       </strong>
                     </span>
                   </div>
+
+                  {/* Botón desplegable de Historial de Fechas de Pago */}
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleExpandSub(sub.id)}
+                    className="min-h-[44px] w-full px-3 py-2 rounded-xl bg-[#0b0a12] border border-purple-500/20 hover:border-purple-400/50 text-xs font-semibold text-zinc-200 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                      <History className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                      <span className="truncate">
+                        {isExpanded ? 'Ocultar historial de pagos' : 'Ver historial de pagos'}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-purple-300 shrink-0">
+                      {subHistory.length}
+                      {isExpanded ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </span>
+                  </button>
+
+                  {/* Panel desplegable: Cuadros de Fechas de Pago (sin cuotas fijas) */}
+                  {isExpanded && (
+                    <div className="rounded-xl bg-[#0b0a12] border border-purple-500/25 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                        <span className="font-semibold text-zinc-200">
+                          Fechas pagadas registradas
+                        </span>
+                        <span className="text-[11px] text-zinc-400">
+                          {subHistory.length}{' '}
+                          {subHistory.length === 1 ? 'pago' : 'pagos'} en historial
+                        </span>
+                      </div>
+
+                      {subHistory.length === 0 ? (
+                        <p className="text-xs text-zinc-500 py-2 text-center">
+                          Aún no hay pagos registrados en el historial.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-0.5">
+                          {subHistory.map((tx) => (
+                            <div
+                              key={tx.id}
+                              className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-2.5 flex flex-col justify-between gap-1 min-w-0"
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-xs font-bold text-emerald-100 truncate">
+                                  {formatDayMonthCompact(tx.date, currentYear)}
+                                </span>
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              </div>
+                              <p className="text-[11px] font-medium text-emerald-300 tabular-nums truncate">
+                                {formatCOP(tx.amount, false)}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Action Button */}
@@ -896,8 +1033,11 @@ export function SubscriptionsView({
                   <button
                     type="button"
                     disabled={isPayingThis}
-                    onClick={() => void handlePay(sub)}
-                    className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 cursor-pointer"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handlePay(sub);
+                    }}
+                    className="neon-button min-h-[44px] w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 cursor-pointer"
                   >
                     {isPayingThis
                       ? 'Registrando pago...'

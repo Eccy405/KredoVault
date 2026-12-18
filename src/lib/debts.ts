@@ -266,3 +266,57 @@ export function getNextDebtPaymentInfo(
     scheduleLabel,
   };
 }
+
+/**
+ * Genera una lista de fechas estimadas ('YYYY-MM-DD') para las próximas `count` cuotas pendientes
+ * de una deuda, respetando `first_payment_date` (periodo de gracia), programación de días,
+ * y festivos de Colombia (cuando es 'payday').
+ */
+export function getUpcomingDebtInstallmentDates(
+  debt: Pick<KvDebt, 'due_day' | 'payment_schedule' | 'payment_days' | 'first_payment_date'>,
+  salaryConfig: KvSalaryConfig | null,
+  count: number,
+  skipCurrentMonthPaidCount: number = 0,
+  referenceDate: Date = new Date()
+): string[] {
+  if (count <= 0) return [];
+
+  const todayISO = toISODate(startOfDay(referenceDate));
+  const currentMonthKey = todayISO.slice(0, 7);
+  const graceDate = debt.first_payment_date?.trim() || null;
+  const startMonthKey =
+    graceDate && graceDate > todayISO ? graceDate.slice(0, 7) : currentMonthKey;
+
+  const schedule = debt.payment_schedule ?? 'fixed';
+  const days = debt.payment_days ?? [debt.due_day];
+
+  const dates: string[] = [];
+  let monthCursor = startMonthKey;
+  let remainingToSkip = startMonthKey === currentMonthKey ? skipCurrentMonthPaidCount : 0;
+
+  // Límite de seguridad de 120 meses (10 años)
+  for (let iter = 0; iter < 120 && dates.length < count; iter++) {
+    const monthDates = getDebtScheduledDatesForMonth(
+      schedule,
+      days,
+      debt.due_day,
+      monthCursor,
+      salaryConfig
+    );
+
+    for (const item of monthDates) {
+      if (graceDate && item.dateISO < graceDate) continue;
+      if (remainingToSkip > 0) {
+        remainingToSkip -= 1;
+        continue;
+      }
+      dates.push(item.dateISO);
+      if (dates.length >= count) break;
+    }
+
+    monthCursor = shiftMonthKey(monthCursor, 1);
+  }
+
+  return dates;
+}
+
