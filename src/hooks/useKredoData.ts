@@ -15,7 +15,7 @@ import {
   updateKvLoanGiven,
   updateKvSavingsGoal,
   updateKvSubscription,
-  updateKvTransactionCategory,
+  updateKvTransaction,
   upsertKvSalaryConfig,
   upsertKvUserBalances,
 } from '../lib/storage';
@@ -73,6 +73,65 @@ const STRICT_SUBSCRIPTION_CATEGORY_SET = new Set<string>(
 
 export function getSubscriptionPaymentDescription(subscriptionName: string): string {
   return `Mensualidad: ${subscriptionName}`;
+}
+
+function computeDebtAfterDelta(
+  debt: KvDebt,
+  paymentDelta: number // > 0 aplicar pago/abono; < 0 revertir pago eliminado o reducido
+): Pick<KvDebt, 'remaining_amount' | 'paid_installments' | 'status'> {
+  const nextRemaining = Math.max(
+    0,
+    Math.min(debt.total_amount, Math.round(debt.remaining_amount - paymentDelta))
+  );
+  const absDelta = Math.abs(paymentDelta);
+  let nextPaid = debt.paid_installments;
+
+  if (debt.monthly_payment > 0) {
+    if (paymentDelta > 0) {
+      if (nextRemaining <= 0) {
+        nextPaid = Math.max(debt.paid_installments, debt.total_installments);
+      } else if (absDelta >= debt.monthly_payment * 0.9) {
+        nextPaid = Math.min(
+          debt.total_installments,
+          debt.paid_installments + Math.max(1, Math.round(absDelta / debt.monthly_payment))
+        );
+      } else {
+        nextPaid = Math.max(
+          debt.paid_installments,
+          Math.min(
+            debt.total_installments,
+            Math.floor((debt.total_amount - nextRemaining) / debt.monthly_payment)
+          )
+        );
+      }
+    } else if (paymentDelta < 0) {
+      if (absDelta >= debt.monthly_payment * 0.5) {
+        nextPaid = Math.max(
+          0,
+          debt.paid_installments - Math.max(1, Math.round(absDelta / debt.monthly_payment))
+        );
+      } else {
+        nextPaid = Math.max(
+          0,
+          Math.min(
+            debt.paid_installments,
+            Math.floor((debt.total_amount - nextRemaining) / debt.monthly_payment)
+          )
+        );
+      }
+    }
+  } else if (paymentDelta > 0) {
+    nextPaid = Math.min(debt.total_installments, debt.paid_installments + 1);
+  } else if (paymentDelta < 0) {
+    nextPaid = Math.max(0, debt.paid_installments - 1);
+  }
+
+  const nextStatus: 'active' | 'paid' = nextRemaining <= 0 ? 'paid' : 'active';
+  return {
+    remaining_amount: nextRemaining,
+    paid_installments: nextPaid,
+    status: nextStatus,
+  };
 }
 
 export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
@@ -250,40 +309,132 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       setTransactions((prev) =>
         [created, ...prev].sort((a, b) => b.date.localeCompare(a.date))
       );
+
+      // Sincronización bidireccional: si el egreso está vinculado a una deuda, actualiza kv_debts
+      if (created.type === 'expense' && created.debt_id) {
+        const linkedDebt = debts.find((d) => d.id === created.debt_id);
+        if (linkedDebt) {
+          const patch = computeDebtAfterDelta(linkedDebt, created.amount);
+          const updatedDebt = await updateKvDebt(linkedDebt.id, patch);
+          setDebts((prev) =>
+            prev
+              .map((d) => (d.id === linkedDebt.id ? updatedDebt : d))
+              .sort((a, b) => a.due_day - b.due_day)
+          );
+        }
+      }
+
       return created;
     },
-    [userId]
+    [userId, debts]
+  );
+
+  const editTransaction = useCallback(
+    async (
+      id: string,
+      patch: Partial<Pick<KvTransaction, 'category' | 'description' | 'amount' | 'date' | 'debt_id'>>
+    ) => {
+      if (!userId) return;
+      const prevTx = transactions.find((t) => t.id === id);
+      if (!prevTx) return;
+
+      const optimisticTx: KvTransaction = {
+        ...prevTx,
+        ...patch,
+      };
+
+      setTransactions((prev) =>
+        prev
+          .map((t) => (t.id === id ? optimisticTx : t))
+          .sort((a, b) => b.date.localeCompare(a.date))
+      );
+
+      try {
+        const updatedTx = await updateKvTransaction(id, patch);
+        setTransactions((prev) =>
+          prev
+            .map((t) => (t.id === id ? updatedTx : t))
+            .sort((a, b) => b.date.localeCompare(a.date))
+        );
+
+        // Reconciliar kv_debts si el movimiento es egreso y cambió monto o vínculo debt_id
+        if (prevTx.type === 'expense') {
+          const oldDebtId = prevTx.debt_id;
+          const newDebtId = updatedTx.debt_id;
+
+          if (oldDebtId && oldDebtId === newDebtId) {
+            const delta = updatedTx.amount - prevTx.amount;
+            if (delta !== 0) {
+              const debt = debts.find((d) => d.id === oldDebtId);
+              if (debt) {
+                const debtPatch = computeDebtAfterDelta(debt, delta);
+                const updatedDebt = await updateKvDebt(debt.id, debtPatch);
+                setDebts((prev) => prev.map((d) => (d.id === debt.id ? updatedDebt : d)));
+              }
+            }
+          } else {
+            if (oldDebtId) {
+              const oldDebt = debts.find((d) => d.id === oldDebtId);
+              if (oldDebt) {
+                const revertPatch = computeDebtAfterDelta(oldDebt, -prevTx.amount);
+                const updatedOld = await updateKvDebt(oldDebt.id, revertPatch);
+                setDebts((prev) => prev.map((d) => (d.id === oldDebt.id ? updatedOld : d)));
+              }
+            }
+            if (newDebtId) {
+              const newDebt = debts.find((d) => d.id === newDebtId);
+              if (newDebt) {
+                const applyPatch = computeDebtAfterDelta(newDebt, updatedTx.amount);
+                const updatedNew = await updateKvDebt(newDebt.id, applyPatch);
+                setDebts((prev) => prev.map((d) => (d.id === newDebt.id ? updatedNew : d)));
+              }
+            }
+          }
+        }
+
+        return updatedTx;
+      } catch (err) {
+        setTransactions((prev) =>
+          prev
+            .map((t) => (t.id === id ? prevTx : t))
+            .sort((a, b) => b.date.localeCompare(a.date))
+        );
+        throw err;
+      }
+    },
+    [userId, transactions, debts]
   );
 
   const updateTransactionCategory = useCallback(
     async (id: string, nextCategory: string) => {
-      if (!userId || !nextCategory.trim()) return;
-      const trimmed = nextCategory.trim();
-      const prevTx = transactions.find((t) => t.id === id);
-      if (!prevTx || prevTx.category === trimmed) return;
-
-      setTransactions((prev) =>
-        prev.map((t) => (t.id === id ? { ...t, category: trimmed } : t))
-      );
-      try {
-        const updated = await updateKvTransactionCategory(id, trimmed);
-        setTransactions((prev) => prev.map((t) => (t.id === id ? updated : t)));
-        return updated;
-      } catch (err) {
-        setTransactions((prev) => prev.map((t) => (t.id === id ? prevTx : t)));
-        throw err;
-      }
+      if (!nextCategory.trim()) return;
+      return editTransaction(id, { category: nextCategory.trim() });
     },
-    [userId, transactions]
+    [editTransaction]
   );
 
   const removeTransaction = useCallback(
     async (id: string) => {
       if (!userId) return;
+      const targetTx = transactions.find((t) => t.id === id);
       await deleteKvTransaction(id);
       setTransactions((prev) => prev.filter((t) => t.id !== id));
+
+      // Sincronización bidireccional: si el egreso borrado estaba ligado a una deuda, revertir en kv_debts
+      if (targetTx && targetTx.type === 'expense' && targetTx.debt_id) {
+        const linkedDebt = debts.find((d) => d.id === targetTx.debt_id);
+        if (linkedDebt) {
+          const revertPatch = computeDebtAfterDelta(linkedDebt, -targetTx.amount);
+          const updatedDebt = await updateKvDebt(linkedDebt.id, revertPatch);
+          setDebts((prev) =>
+            prev
+              .map((d) => (d.id === linkedDebt.id ? updatedDebt : d))
+              .sort((a, b) => a.due_day - b.due_day)
+          );
+        }
+      }
     },
-    [userId]
+    [userId, transactions, debts]
   );
 
   // --- Deudas (public.kv_debts) ---
@@ -320,7 +471,27 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       >
     ) => {
       if (!userId) return;
-      const updated = await updateKvDebt(id, patch);
+      const existing = debts.find((d) => d.id === id);
+      const effectiveRemaining =
+        patch.remaining_amount !== undefined
+          ? Math.max(0, patch.remaining_amount)
+          : existing?.remaining_amount ?? 0;
+
+      const normalizedPatch = { ...patch };
+      if (patch.remaining_amount !== undefined) {
+        normalizedPatch.remaining_amount = effectiveRemaining;
+      }
+      if (effectiveRemaining <= 0) {
+        normalizedPatch.status = 'paid';
+      } else if (
+        patch.remaining_amount !== undefined ||
+        patch.paid_installments !== undefined ||
+        patch.total_installments !== undefined
+      ) {
+        normalizedPatch.status = 'active';
+      }
+
+      const updated = await updateKvDebt(id, normalizedPatch);
       setDebts((prev) =>
         prev
           .map((d) => (d.id === id ? updated : d))
@@ -328,7 +499,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       );
       return updated;
     },
-    [userId]
+    [userId, debts]
   );
 
   const removeDebt = useCallback(
@@ -341,7 +512,12 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   );
 
   const payDebtInstallment = useCallback(
-    async (debt: KvDebt, customAmount?: number) => {
+    async (
+      debt: KvDebt,
+      customAmount?: number,
+      customDate?: string,
+      customDescription?: string
+    ) => {
       if (!userId || debt.status === 'paid' || debt.remaining_amount <= 0) return;
 
       const lockKey = `debt:${debt.id}`;
@@ -352,19 +528,21 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       const effectiveAmount = Math.min(requestedAmount, debt.remaining_amount);
       if (effectiveAmount <= 0) return;
 
-      const nextRemaining = Math.max(0, debt.remaining_amount - effectiveAmount);
-      const nextPaidInstallments = debt.paid_installments + 1;
-      const nextStatus: 'active' | 'paid' = nextRemaining <= 0 ? 'paid' : 'active';
-      const todayISO = getTodayISO();
-      const txDescription = `Cuota #${nextPaidInstallments} - ${debt.name} (${debt.creditor})`;
+      const debtPatch = computeDebtAfterDelta(debt, effectiveAmount);
+      const paymentDateISO = customDate?.trim() || getTodayISO();
+      const isPartialAbono =
+        customAmount != null && customAmount > 0 && effectiveAmount < debt.monthly_payment * 0.9;
+      const txDescription =
+        customDescription?.trim() ||
+        (isPartialAbono
+          ? `Abono a deuda - ${debt.name} (${debt.creditor})`
+          : `Cuota #${debtPatch.paid_installments} - ${debt.name} (${debt.creditor})`);
       const tempTxId = `optimistic-debt-${debt.id}-${Date.now()}`;
 
       const prevDebtSnapshot = debt;
       const optimisticDebt: KvDebt = {
         ...debt,
-        remaining_amount: nextRemaining,
-        paid_installments: nextPaidInstallments,
-        status: nextStatus,
+        ...debtPatch,
       };
       const optimisticTx: KvTransaction = {
         id: tempTxId,
@@ -373,7 +551,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
         category: 'Deudas',
         amount: effectiveAmount,
         description: txDescription,
-        date: todayISO,
+        date: paymentDateISO,
         debt_id: debt.id,
         created_at: new Date().toISOString(),
       };
@@ -388,11 +566,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
 
       let debtUpdatedInDb = false;
       try {
-        const updatedDebt = await updateKvDebt(debt.id, {
-          remaining_amount: nextRemaining,
-          paid_installments: nextPaidInstallments,
-          status: nextStatus,
-        });
+        const updatedDebt = await updateKvDebt(debt.id, debtPatch);
         debtUpdatedInDb = true;
 
         const createdTx = await createKvTransaction({
@@ -400,7 +574,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
           category: 'Deudas',
           amount: effectiveAmount,
           description: txDescription,
-          date: todayISO,
+          date: paymentDateISO,
           debt_id: debt.id,
         });
 
@@ -1061,6 +1235,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     updateInitialBalance,
     adjustGeneralSavings,
     addTransaction,
+    editTransaction,
     updateTransactionCategory,
     removeTransaction,
     addDebt,

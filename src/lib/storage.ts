@@ -297,16 +297,61 @@ export async function createKvTransaction(
   return { ...data, amount: Number(data.amount) } as KvTransaction;
 }
 
-export async function updateKvTransactionCategory(
+export interface DebtInstallmentOverride {
+  customDate?: string | null; // YYYY-MM-DD
+  txId?: string | null;
+}
+
+const DEBT_INSTALLMENT_OVERRIDES_KEY = 'eccyplan_debt_installment_overrides_v1';
+
+export function readAllDebtInstallmentOverrides(): Record<
+  string,
+  Record<number, DebtInstallmentOverride>
+> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DEBT_INSTALLMENT_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveDebtInstallmentOverride(
+  debtId: string,
+  slotNumber: number,
+  override: DebtInstallmentOverride | null
+): Record<string, Record<number, DebtInstallmentOverride>> {
+  const all = readAllDebtInstallmentOverrides();
+  const currentDebtMap = { ...(all[debtId] ?? {}) };
+  if (!override || (!override.customDate && !override.txId)) {
+    delete currentDebtMap[slotNumber];
+  } else {
+    currentDebtMap[slotNumber] = override;
+  }
+  const next = { ...all, [debtId]: currentDebtMap };
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(DEBT_INSTALLMENT_OVERRIDES_KEY, JSON.stringify(next));
+    } catch {
+      // noop
+    }
+  }
+  return next;
+}
+
+export async function updateKvTransaction(
   id: string,
-  category: string
+  patch: Partial<Pick<KvTransaction, 'category' | 'description' | 'amount' | 'date' | 'debt_id'>>
 ): Promise<KvTransaction> {
   const client = requireSupabase();
   const userId = await getAuthenticatedUserId();
 
   const { data, error } = await client
     .from('kv_transactions')
-    .update({ category })
+    .update(patch)
     .eq('id', id)
     .eq('user_id', userId)
     .select('id, user_id, type, category, description, amount, date, debt_id, created_at')
@@ -314,6 +359,13 @@ export async function updateKvTransactionCategory(
 
   if (error) throw error;
   return { ...data, amount: Number(data.amount) } as KvTransaction;
+}
+
+export async function updateKvTransactionCategory(
+  id: string,
+  category: string
+): Promise<KvTransaction> {
+  return updateKvTransaction(id, { category });
 }
 
 export async function deleteKvTransaction(id: string): Promise<void> {

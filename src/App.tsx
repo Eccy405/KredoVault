@@ -264,6 +264,7 @@ export default function App() {
     updateInitialBalance,
     adjustGeneralSavings,
     addTransaction,
+    editTransaction,
     updateTransactionCategory,
     removeTransaction,
     addDebt,
@@ -289,15 +290,27 @@ export default function App() {
   });
 
   const handleQuickPayDebtWithToast = useCallback(
-    async (debt: KvDebt) => {
+    async (
+      debt: KvDebt,
+      customAmount?: number,
+      customDate?: string,
+      customDescription?: string
+    ) => {
       try {
-        const res = await payDebtInstallment(debt);
+        const res = await payDebtInstallment(
+          debt,
+          customAmount,
+          customDate,
+          customDescription
+        );
         if (res) {
           showToast(`Pago registrado: ${debt.name} (${formatCOP(res.amount)})`, 'success');
         }
+        return res;
       } catch (err) {
         const detail = err instanceof Error ? err.message : 'Error de red o permisos RLS';
         showToast(`No se pudo pagar ${debt.name}. Cambio revertido: ${detail}`, 'error');
+        return undefined;
       }
     },
     [payDebtInstallment, showToast]
@@ -543,6 +556,7 @@ export default function App() {
                 onAddDebt={addDebt}
                 onEditDebt={editDebt}
                 onPayInstallment={handleQuickPayDebtWithToast}
+                onEditTransaction={editTransaction}
                 onDeleteDebt={removeDebt}
                 onAddLoanGiven={addLoanGiven}
                 onRecordLoanRepayment={recordLoanRepayment}
@@ -580,6 +594,8 @@ export default function App() {
             {activeTab === 'transactions' && (
               <TransactionsView
                 transactions={transactions}
+                debts={debts}
+                subscriptions={subscriptions}
                 selectedMonth={selectedMonth}
                 initialFilter={txFilter}
                 onClearInitialFilter={() => {
@@ -590,6 +606,7 @@ export default function App() {
                 }}
                 onMonthChange={setSelectedMonth}
                 onAddTransaction={addTransaction}
+                onEditTransaction={editTransaction}
                 onUpdateTransactionCategory={updateTransactionCategory}
                 onDeleteTransaction={removeTransaction}
               />

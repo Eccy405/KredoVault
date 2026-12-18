@@ -51,7 +51,7 @@ interface DashboardViewProps {
   salaryConfig: KvSalaryConfig | null;
   onNavigate: (tab: ActiveTab, options?: NavigateOptions) => void;
   onUpdateInitialBalance: (newInitialBalance: number) => Promise<unknown>;
-  onQuickPayDebt: (debt: KvDebt) => Promise<void>;
+  onQuickPayDebt: (debt: KvDebt) => Promise<unknown>;
   onQuickPaySubscription: (sub: KvSubscription) => Promise<void>;
 }
 

@@ -33,6 +33,11 @@ import {
   sanitizePaymentDays,
 } from '../lib/debts';
 import { addMonthsToTodayISO, isDebtInGracePeriod } from '../lib/subscriptions';
+import {
+  readAllDebtInstallmentOverrides,
+  saveDebtInstallmentOverride,
+  type DebtInstallmentOverride,
+} from '../lib/storage';
 import type {
   DebtPaymentSchedule,
   DebtPeriodStatus,
@@ -76,7 +81,16 @@ interface DebtsViewProps {
       >
     >
   ) => Promise<unknown>;
-  onPayInstallment: (debt: KvDebt) => Promise<unknown>;
+  onPayInstallment: (
+    debt: KvDebt,
+    customAmount?: number,
+    customDate?: string,
+    customDescription?: string
+  ) => Promise<unknown>;
+  onEditTransaction: (
+    id: string,
+    patch: Partial<Pick<KvTransaction, 'category' | 'description' | 'amount' | 'date' | 'debt_id'>>
+  ) => Promise<unknown>;
   onDeleteDebt: (id: string) => Promise<void>;
   onAddLoanGiven: (
     input: NewKvLoanGivenInput,
@@ -103,6 +117,7 @@ export function DebtsView({
   onAddDebt,
   onEditDebt,
   onPayInstallment,
+  onEditTransaction,
   onDeleteDebt,
   onAddLoanGiven,
   onRecordLoanRepayment,
@@ -145,6 +160,25 @@ export function DebtsView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expandedDebtIds, setExpandedDebtIds] = useState<Record<string, boolean>>({});
+
+  // Abono personalizado inline en Deudas
+  const [abonoDebtId, setAbonoDebtId] = useState<string | null>(null);
+  const [abonoAmountInput, setAbonoAmountInput] = useState('');
+  const [abonoDate, setAbonoDate] = useState(getTodayISO());
+  const [savingAbono, setSavingAbono] = useState(false);
+
+  // Editor inline de cuota del calendario + overrides locales
+  const [installmentOverrides, setInstallmentOverrides] = useState<
+    Record<string, Record<number, DebtInstallmentOverride>>
+  >(() => readAllDebtInstallmentOverrides());
+  const [editingTile, setEditingTile] = useState<{ debtId: string; slotNumber: number } | null>(
+    null
+  );
+  const [tileTargetPaid, setTileTargetPaid] = useState(false);
+  const [tileDateInput, setTileDateInput] = useState('');
+  const [tileLinkedTxId, setTileLinkedTxId] = useState('');
+  const [tileRegisterTx, setTileRegisterTx] = useState(true);
+  const [savingTile, setSavingTile] = useState(false);
 
   const todayISO = getTodayISO();
   const currentYear = todayISO.slice(0, 4);
@@ -386,6 +420,134 @@ export function DebtsView({
   const handlePayDebt = async (debt: KvDebt) => {
     setErrorMsg(null);
     await onPayInstallment(debt);
+  };
+
+  const openAbonoForm = (debt: KvDebt) => {
+    setAbonoDebtId(debt.id);
+    setAbonoAmountInput(String(Math.round(Math.min(debt.monthly_payment, debt.remaining_amount))));
+    setAbonoDate(getTodayISO());
+    setErrorMsg(null);
+  };
+
+  const handleAbonoSubmit = async (debt: KvDebt) => {
+    const amount = parseCOPInput(abonoAmountInput);
+    if (amount <= 0) {
+      setErrorMsg('Ingresa un monto de abono válido mayor a $ 0 COP.');
+      return;
+    }
+    setErrorMsg(null);
+    setSavingAbono(true);
+    try {
+      await onPayInstallment(
+        debt,
+        amount,
+        abonoDate || getTodayISO(),
+        amount < debt.monthly_payment * 0.9
+          ? `Abono a deuda - ${debt.name} (${debt.creditor})`
+          : undefined
+      );
+      setAbonoDebtId(null);
+      setAbonoAmountInput('');
+    } finally {
+      setSavingAbono(false);
+    }
+  };
+
+  const openTileEditor = (
+    debt: KvDebt,
+    tile: {
+      number: number;
+      status: 'paid' | 'early' | 'grace' | 'pending';
+      isoDate: string | null;
+      matchedTxId: string | null;
+    }
+  ) => {
+    setEditingTile({ debtId: debt.id, slotNumber: tile.number });
+    setTileTargetPaid(tile.status === 'paid' || tile.status === 'early');
+    setTileDateInput(tile.isoDate ?? getTodayISO());
+    setTileLinkedTxId(tile.matchedTxId ?? '');
+    setTileRegisterTx(false);
+    setErrorMsg(null);
+  };
+
+  const handleSaveTileEdit = async (
+    debt: KvDebt,
+    tile: {
+      number: number;
+      status: 'paid' | 'early' | 'grace' | 'pending';
+      isoDate: string | null;
+      matchedTx: KvTransaction | null;
+    }
+  ) => {
+    setErrorMsg(null);
+    setSavingTile(true);
+    try {
+      const wasPaid = tile.status === 'paid' || tile.status === 'early';
+      const chosenDate = tileDateInput.trim() || getTodayISO();
+
+      // 1. Si se vinculó o modificó un movimiento real existente, actualizar su fecha si cambió
+      const selectedTx = tileLinkedTxId
+        ? transactions.find((t) => t.id === tileLinkedTxId) ?? null
+        : null;
+
+      if (selectedTx && chosenDate && selectedTx.date !== chosenDate) {
+        await onEditTransaction(selectedTx.id, { date: chosenDate });
+      } else if (!selectedTx && tile.matchedTx && chosenDate && tile.matchedTx.date !== chosenDate) {
+        await onEditTransaction(tile.matchedTx.id, { date: chosenDate });
+      }
+
+      // 2. Guardar override de fecha/tx para esta cuota en el calendario
+      const nextOverrides = saveDebtInstallmentOverride(debt.id, tile.number, {
+        customDate: chosenDate || null,
+        txId: tileLinkedTxId || null,
+      });
+      setInstallmentOverrides(nextOverrides);
+
+      // 3. Sincronizar estado Pagada / Pendiente con kv_debts (y opcionalmente crear movimiento)
+      if (!wasPaid && tileTargetPaid) {
+        if (tileRegisterTx && !selectedTx) {
+          await onPayInstallment(
+            debt,
+            Math.min(debt.monthly_payment, debt.remaining_amount),
+            chosenDate,
+            `Cuota #${tile.number} - ${debt.name} (${debt.creditor})`
+          );
+        } else {
+          const nextPaid = Math.min(debt.total_installments, Math.max(debt.paid_installments + 1, tile.number));
+          const deltaCount = Math.max(0, nextPaid - debt.paid_installments);
+          const nextRemaining = Math.max(0, debt.remaining_amount - deltaCount * debt.monthly_payment);
+          await onEditDebt(debt.id, {
+            paid_installments: nextPaid,
+            remaining_amount: nextRemaining,
+            status: nextRemaining <= 0 ? 'paid' : 'active',
+          });
+        }
+        showToast(`Cuota #${tile.number} marcada como pagada.`);
+      } else if (wasPaid && !tileTargetPaid) {
+        const nextPaid = Math.max(0, Math.min(debt.paid_installments - 1, tile.number - 1));
+        const deltaCount = Math.max(1, debt.paid_installments - nextPaid);
+        const nextRemaining = Math.min(
+          debt.total_amount,
+          debt.remaining_amount + deltaCount * debt.monthly_payment
+        );
+        await onEditDebt(debt.id, {
+          paid_installments: nextPaid,
+          remaining_amount: nextRemaining,
+          status: nextRemaining > 0 ? 'active' : 'paid',
+        });
+        showToast(`Cuota #${tile.number} marcada como pendiente y saldo restaurado.`);
+      } else {
+        showToast(`Cuota #${tile.number} actualizada.`);
+      }
+
+      setEditingTile(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo actualizar la cuota en el calendario.'
+      );
+    } finally {
+      setSavingTile(false);
+    }
   };
 
   const handleLoanSubmit = async (e: FormEvent) => {
@@ -976,10 +1138,24 @@ export function DebtsView({
                 // Construir mapa cuota # -> transacción real cuando el historial esté expandido
                 const installmentTiles = isExpanded
                   ? (() => {
+                      const debtOverrides = installmentOverrides[debt.id] ?? {};
+                      const txById = new Map(debtTxs.map((tx) => [tx.id, tx]));
                       const txBySlot = new Map<number, KvTransaction>();
-                      const unmatchedTxs: KvTransaction[] = [];
+                      const usedTxIds = new Set<string>();
 
+                      // 1. Overrides manuales de txId por cuota
+                      for (let num = 1; num <= totalSlots; num++) {
+                        const ovTxId = debtOverrides[num]?.txId;
+                        if (ovTxId && txById.has(ovTxId) && !usedTxIds.has(ovTxId)) {
+                          txBySlot.set(num, txById.get(ovTxId)!);
+                          usedTxIds.add(ovTxId);
+                        }
+                      }
+
+                      // 2. Transacciones con número explícito "Cuota #N"
+                      const unmatchedTxs: KvTransaction[] = [];
                       for (const tx of debtTxs) {
+                        if (usedTxIds.has(tx.id)) continue;
                         const match = (tx.description ?? '').match(/cuota\s*#(\d+)/i);
                         const parsedNum = match ? Number(match[1]) : NaN;
                         if (
@@ -989,12 +1165,13 @@ export function DebtsView({
                           !txBySlot.has(parsedNum)
                         ) {
                           txBySlot.set(parsedNum, tx);
+                          usedTxIds.add(tx.id);
                         } else {
                           unmatchedTxs.push(tx);
                         }
                       }
 
-                      // Ubicar transacciones sin número explícito al final del bloque de cuotas pagadas
+                      // 3. Asignar pagos/abonos restantes (incluyendo pagos anticipados) en orden cronológico
                       const preExistingOffset = Math.max(
                         0,
                         paidSlotsCount - debtTxs.length
@@ -1006,6 +1183,7 @@ export function DebtsView({
                         }
                         if (cursor <= totalSlots) {
                           txBySlot.set(cursor, tx);
+                          usedTxIds.add(tx.id);
                           cursor += 1;
                         }
                       }
@@ -1029,42 +1207,62 @@ export function DebtsView({
 
                       const tiles: Array<{
                         number: number;
-                        status: 'paid' | 'grace' | 'pending';
+                        status: 'paid' | 'early' | 'grace' | 'pending';
                         dateLabel: string;
+                        isoDate: string | null;
                         subLabel?: string;
                         amount?: number;
+                        matchedTx: KvTransaction | null;
+                        matchedTxId: string | null;
                       }> = [];
 
                       let pendingIdx = 0;
                       for (let num = 1; num <= totalSlots; num++) {
-                        const matchedTx = txBySlot.get(num);
+                        const matchedTx = txBySlot.get(num) ?? null;
+                        const slotOverride = debtOverrides[num];
                         const isPaidSlot = Boolean(matchedTx) || num <= paidSlotsCount;
-                        const scheduledISO = anchoredSchedule?.[num - 1] ?? null;
+                        const scheduledISO =
+                          slotOverride?.customDate ?? anchoredSchedule?.[num - 1] ?? null;
 
                         if (isPaidSlot) {
                           if (matchedTx) {
+                            const isEarly =
+                              Boolean(scheduledISO) && matchedTx.date < (scheduledISO as string);
                             tiles.push({
                               number: num,
-                              status: 'paid',
+                              status: isEarly ? 'early' : 'paid',
                               dateLabel: formatDayMonthShort(matchedTx.date, currentYear),
+                              isoDate: matchedTx.date,
                               amount: matchedTx.amount,
+                              matchedTx,
+                              matchedTxId: matchedTx.id,
                             });
                           } else if (scheduledISO) {
                             tiles.push({
                               number: num,
                               status: 'paid',
                               dateLabel: formatDayMonthShort(scheduledISO, currentYear),
-                              subLabel: 'Previo',
+                              isoDate: scheduledISO,
+                              subLabel: slotOverride?.customDate ? undefined : 'Previo',
+                              matchedTx: null,
+                              matchedTxId: null,
                             });
                           } else {
                             tiles.push({
                               number: num,
                               status: 'paid',
                               dateLabel: 'Previo',
+                              isoDate: null,
+                              matchedTx: null,
+                              matchedTxId: null,
                             });
                           }
                         } else {
-                          const targetISO = scheduledISO ?? fallbackPendingDates[pendingIdx] ?? null;
+                          const targetISO =
+                            slotOverride?.customDate ??
+                            scheduledISO ??
+                            fallbackPendingDates[pendingIdx] ??
+                            null;
                           pendingIdx += 1;
                           tiles.push({
                             number: num,
@@ -1072,12 +1270,20 @@ export function DebtsView({
                             dateLabel: targetISO
                               ? formatDayMonthShort(targetISO, currentYear)
                               : 'Por programar',
+                            isoDate: targetISO,
+                            matchedTx: null,
+                            matchedTxId: null,
                           });
                         }
                       }
                       return tiles;
                     })()
                   : [];
+
+                const activeEditingTileObj =
+                  editingTile && editingTile.debtId === debt.id
+                    ? installmentTiles.find((t) => t.number === editingTile.slotNumber) ?? null
+                    : null;
 
                 return (
                   <article
@@ -1253,75 +1459,290 @@ export function DebtsView({
                           </div>
 
                           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-64 overflow-y-auto pr-0.5">
-                            {installmentTiles.map((tile) => (
-                              <div
-                                key={tile.number}
-                                className={`rounded-xl border p-2.5 flex flex-col justify-between gap-1 min-w-0 ${
-                                  tile.status === 'paid'
-                                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
-                                    : tile.status === 'grace'
-                                      ? 'bg-sky-500/10 border-sky-400/35 text-sky-100'
-                                      : 'bg-[#12101c] border-zinc-800/90 text-zinc-300'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="text-xs font-bold tabular-nums">
-                                    #{tile.number}
-                                  </span>
-                                  <span
-                                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
-                                      tile.status === 'paid'
-                                        ? 'bg-emerald-500/20 text-emerald-300'
+                            {installmentTiles.map((tile) => {
+                              const isSelectedTile =
+                                editingTile?.debtId === debt.id &&
+                                editingTile?.slotNumber === tile.number;
+
+                              return (
+                                <button
+                                  key={tile.number}
+                                  type="button"
+                                  onClick={() => openTileEditor(debt, tile)}
+                                  title="Clic para editar esta cuota"
+                                  className={`rounded-xl border p-2.5 flex flex-col justify-between gap-1 min-w-0 text-left transition-colors cursor-pointer ${
+                                    tile.status === 'early'
+                                      ? 'bg-teal-500/12 border-teal-400/45 text-teal-100 hover:border-teal-300'
+                                      : tile.status === 'paid'
+                                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100 hover:border-emerald-400'
                                         : tile.status === 'grace'
-                                          ? 'bg-sky-500/20 text-sky-300'
-                                          : 'bg-zinc-800 text-zinc-400'
-                                    }`}
-                                  >
-                                    {tile.status === 'paid'
-                                      ? 'Pagada'
-                                      : tile.status === 'grace'
-                                        ? 'Gracia'
-                                        : 'Pendiente'}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] font-medium truncate opacity-90">
-                                  {tile.dateLabel}
-                                  {tile.subLabel && (
-                                    <span className="text-[10px] text-emerald-300/70">
-                                      {' '}
-                                      · {tile.subLabel}
+                                          ? 'bg-sky-500/10 border-sky-400/35 text-sky-100 hover:border-sky-300'
+                                          : 'bg-[#12101c] border-zinc-800/90 text-zinc-300 hover:border-purple-500/50'
+                                  } ${isSelectedTile ? 'ring-2 ring-purple-400' : ''}`}
+                                >
+                                  <div className="flex items-center justify-between gap-1 w-full">
+                                    <span className="text-xs font-bold tabular-nums">
+                                      #{tile.number}
                                     </span>
-                                  )}
-                                </p>
-                                {tile.amount != null && (
-                                  <p className="text-[10px] text-emerald-300/90 tabular-nums truncate">
-                                    {formatCOP(tile.amount, false)}
+                                    <span
+                                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
+                                        tile.status === 'early'
+                                          ? 'bg-teal-500/25 text-teal-200'
+                                          : tile.status === 'paid'
+                                            ? 'bg-emerald-500/20 text-emerald-300'
+                                            : tile.status === 'grace'
+                                              ? 'bg-sky-500/20 text-sky-300'
+                                              : 'bg-zinc-800 text-zinc-400'
+                                      }`}
+                                    >
+                                      {tile.status === 'early'
+                                        ? 'Anticipada'
+                                        : tile.status === 'paid'
+                                          ? 'Pagada'
+                                          : tile.status === 'grace'
+                                            ? 'Gracia'
+                                            : 'Pendiente'}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] font-medium truncate opacity-90 w-full">
+                                    {tile.dateLabel}
+                                    {tile.subLabel && (
+                                      <span className="text-[10px] text-emerald-300/70">
+                                        {' '}
+                                        · {tile.subLabel}
+                                      </span>
+                                    )}
                                   </p>
-                                )}
+                                  {tile.amount != null && (
+                                    <p className="text-[10px] text-emerald-300/90 tabular-nums truncate w-full">
+                                      {formatCOP(tile.amount, false)}
+                                    </p>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <p className="text-[11px] text-zinc-500">
+                            Toca cualquier cuota para cambiar su estado, ajustar la fecha o
+                            vincular un pago real.
+                          </p>
+
+                          {/* Editor inline de la cuota seleccionada */}
+                          {activeEditingTileObj && (
+                            <div className="rounded-xl bg-[#12101c] border border-purple-500/40 p-3 space-y-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-purple-200">
+                                  Editar Cuota #{activeEditingTileObj.number}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTile(null)}
+                                  className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                                >
+                                  Cerrar
+                                </button>
                               </div>
-                            ))}
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div className="space-y-1">
+                                  <label className="text-[11px] text-zinc-400">Estado</label>
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setTileTargetPaid(true)}
+                                      className={`min-h-[40px] rounded-lg text-xs font-semibold border cursor-pointer ${
+                                        tileTargetPaid
+                                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                          : 'bg-[#0b0a12] border-zinc-800 text-zinc-400'
+                                      }`}
+                                    >
+                                      Pagada
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setTileTargetPaid(false)}
+                                      className={`min-h-[40px] rounded-lg text-xs font-semibold border cursor-pointer ${
+                                        !tileTargetPaid
+                                          ? 'bg-purple-600/25 border-purple-400 text-purple-100'
+                                          : 'bg-[#0b0a12] border-zinc-800 text-zinc-400'
+                                      }`}
+                                    >
+                                      Pendiente
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="text-[11px] text-zinc-400">Fecha de pago</label>
+                                  <input
+                                    type="date"
+                                    value={tileDateInput}
+                                    onChange={(e) => setTileDateInput(e.target.value)}
+                                    className="vault-input w-full min-h-[40px] rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                  />
+                                </div>
+                              </div>
+
+                              {debtTxs.length > 0 && (
+                                <div className="space-y-1">
+                                  <label className="text-[11px] text-zinc-400">
+                                    Asignar movimiento existente (opcional)
+                                  </label>
+                                  <select
+                                    value={tileLinkedTxId}
+                                    onChange={(e) => setTileLinkedTxId(e.target.value)}
+                                    className="vault-input w-full min-h-[40px] rounded-lg px-2.5 py-1.5 text-xs text-white cursor-pointer"
+                                  >
+                                    <option value="" className="bg-[#12101c] text-zinc-300">
+                                      Automático (por orden cronológico)
+                                    </option>
+                                    {debtTxs.map((tx) => (
+                                      <option
+                                        key={tx.id}
+                                        value={tx.id}
+                                        className="bg-[#12101c] text-white"
+                                      >
+                                        {formatDayMonthShort(tx.date, currentYear)} ·{' '}
+                                        {formatCOP(tx.amount, false)} · {tx.description || tx.category}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+
+                              {activeEditingTileObj.status !== 'paid' &&
+                                activeEditingTileObj.status !== 'early' &&
+                                tileTargetPaid &&
+                                !tileLinkedTxId && (
+                                  <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={tileRegisterTx}
+                                      onChange={(e) => setTileRegisterTx(e.target.checked)}
+                                      className="rounded border-purple-500/40 accent-purple-500"
+                                    />
+                                    Registrar también este pago como egreso en Movimientos
+                                  </label>
+                                )}
+
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTile(null)}
+                                  className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-white cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingTile}
+                                  onClick={() =>
+                                    void handleSaveTileEdit(debt, activeEditingTileObj)
+                                  }
+                                  className="neon-button min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                                >
+                                  {savingTile ? 'Guardando...' : 'Guardar cuota'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Mini formulario inline de Abono a deuda */}
+                      {abonoDebtId === debt.id && !isPaidOff && (
+                        <div className="rounded-xl bg-[#0b0a12] border border-purple-500/35 p-3 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-purple-200">
+                              Registrar abono a {debt.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setAbonoDebtId(null)}
+                              className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              Cerrar
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div className="space-y-1">
+                              <label className="text-[11px] text-zinc-400">
+                                Monto del abono (COP)
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={abonoAmountInput}
+                                onChange={(e) => setAbonoAmountInput(e.target.value)}
+                                placeholder="Ej. 100000"
+                                className="vault-input w-full min-h-[44px] rounded-lg px-3 py-2 text-xs text-white"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[11px] text-zinc-400">Fecha del pago</label>
+                              <input
+                                type="date"
+                                value={abonoDate}
+                                onChange={(e) => setAbonoDate(e.target.value)}
+                                className="vault-input w-full min-h-[44px] rounded-lg px-3 py-2 text-xs text-white"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setAbonoDebtId(null)}
+                              className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingAbono}
+                              onClick={() => void handleAbonoSubmit(debt)}
+                              className="neon-button min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                            >
+                              {savingAbono ? 'Registrando...' : 'Confirmar abono'}
+                            </button>
                           </div>
                         </div>
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={isPaidOff || isPayingThis}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handlePayDebt(debt);
-                      }}
-                      className="neon-button min-h-[44px] w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      {isPaidOff
-                        ? 'Deuda liquidada'
-                        : isPayingThis
-                          ? 'Registrando pago...'
-                          : expectedPayments > 1
-                            ? `Registrar Pago (${paidCount}/${expectedPayments} este mes)`
-                            : 'Registrar Pago de Cuota'}
-                    </button>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <button
+                        type="button"
+                        disabled={isPaidOff || isPayingThis}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handlePayDebt(debt);
+                        }}
+                        className="neon-button min-h-[44px] flex-1 py-2.5 px-3 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {isPaidOff
+                          ? 'Deuda liquidada'
+                          : isPayingThis
+                            ? 'Registrando pago...'
+                            : expectedPayments > 1
+                              ? `Registrar Pago (${paidCount}/${expectedPayments})`
+                              : 'Registrar Pago de Cuota'}
+                      </button>
+                      {!isPaidOff && (
+                        <button
+                          type="button"
+                          disabled={isPayingThis}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (abonoDebtId === debt.id) setAbonoDebtId(null);
+                            else openAbonoForm(debt);
+                          }}
+                          className="min-h-[44px] px-3.5 py-2.5 rounded-xl text-xs font-semibold border border-purple-500/40 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 transition-colors shrink-0 cursor-pointer"
+                        >
+                          Abonar / Otra fecha
+                        </button>
+                      )}
+                    </div>
                   </article>
                 );
               })}

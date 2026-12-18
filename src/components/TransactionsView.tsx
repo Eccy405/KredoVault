@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowDownCircle,
   ArrowUpCircle,
+  Check,
   Download,
   Filter,
+  Link2,
   Pencil,
   Plus,
   Search,
@@ -18,9 +20,15 @@ import {
 } from '../lib/format';
 import { exportTransactionsToExcelXLSX } from '../lib/excelExport';
 import {
+  getEffectiveSubscriptionAmount,
+  getSubscriptionPaymentDescription,
+} from '../lib/subscriptions';
+import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   SUBSCRIPTION_CATEGORIES,
+  type KvDebt,
+  type KvSubscription,
   type KvTransaction,
   type NewKvTransactionInput,
   type TransactionFilterOptions,
@@ -29,23 +37,31 @@ import {
 
 interface TransactionsViewProps {
   transactions: KvTransaction[];
+  debts: KvDebt[];
+  subscriptions: KvSubscription[];
   selectedMonth: string;
   initialFilter?: TransactionFilterOptions | null;
   onClearInitialFilter?: () => void;
   onMonthChange: (month: string) => void;
   onAddTransaction: (input: NewKvTransactionInput) => Promise<unknown>;
+  onEditTransaction: (
+    id: string,
+    patch: Partial<Pick<KvTransaction, 'category' | 'description' | 'amount' | 'date' | 'debt_id'>>
+  ) => Promise<unknown>;
   onUpdateTransactionCategory: (id: string, category: string) => Promise<unknown>;
   onDeleteTransaction: (id: string) => Promise<void>;
 }
 
 export function TransactionsView({
   transactions,
+  debts,
+  subscriptions,
   selectedMonth,
   initialFilter,
   onClearInitialFilter,
   onMonthChange,
   onAddTransaction,
-  onUpdateTransactionCategory,
+  onEditTransaction,
   onDeleteTransaction,
 }: TransactionsViewProps) {
   const [type, setType] = useState<TransactionType>('expense');
@@ -53,11 +69,27 @@ export function TransactionsView({
   const [amountInput, setAmountInput] = useState('');
   const [description, setDescription] = useState('');
   const [date, setDate] = useState(getTodayISO());
+  const [linkedTarget, setLinkedTarget] = useState<string>(''); // '', 'debt:<id>', 'sub:<id>'
   const [submitting, setSubmitting] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
+  const [editCategory, setEditCategory] = useState('');
+  const [editAmountInput, setEditAmountInput] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editDebtId, setEditDebtId] = useState<string>('');
   const [updatingTxId, setUpdatingTxId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const activeDebts = useMemo(
+    () => debts.filter((d) => d.status === 'active' && d.remaining_amount > 0),
+    [debts]
+  );
+  const activeSubscriptions = useMemo(
+    () => subscriptions.filter((s) => s.is_active),
+    [subscriptions]
+  );
+  const debtById = useMemo(() => new Map(debts.map((d) => [d.id, d])), [debts]);
 
   // Filters
   const [filterType, setFilterType] = useState<'all' | TransactionType>(
@@ -89,21 +121,67 @@ export function TransactionsView({
   const handleTypeSwitch = (nextType: TransactionType) => {
     setType(nextType);
     setCategory(nextType === 'expense' ? EXPENSE_CATEGORIES[0] : INCOME_CATEGORIES[0]);
+    if (nextType === 'income') {
+      setLinkedTarget('');
+    }
   };
 
-  const handleCategoryChange = async (tx: KvTransaction, nextCategory: string) => {
+  const handleLinkedTargetChange = (value: string) => {
+    setLinkedTarget(value);
+    if (!value) return;
+
+    if (value.startsWith('debt:')) {
+      const debtId = value.slice(5);
+      const debt = activeDebts.find((d) => d.id === debtId);
+      if (debt) {
+        setCategory('Deudas');
+        const suggested = Math.min(debt.monthly_payment, debt.remaining_amount);
+        setAmountInput(String(Math.round(suggested)));
+        setDescription(`Abono a deuda - ${debt.name} (${debt.creditor})`);
+      }
+    } else if (value.startsWith('sub:')) {
+      const subId = value.slice(4);
+      const sub = activeSubscriptions.find((s) => s.id === subId);
+      if (sub) {
+        setCategory(sub.category);
+        const effAmount = getEffectiveSubscriptionAmount(sub, date || getTodayISO());
+        setAmountInput(String(Math.round(effAmount)));
+        setDescription(getSubscriptionPaymentDescription(sub.name));
+      }
+    }
+  };
+
+  const openInlineEdit = (tx: KvTransaction) => {
+    setEditingTxId(tx.id);
+    setEditCategory(tx.category);
+    setEditAmountInput(String(Math.round(tx.amount)));
+    setEditDescription(tx.description ?? '');
+    setEditDate(tx.date);
+    setEditDebtId(tx.debt_id ?? '');
     setErrorMsg(null);
-    if (nextCategory === tx.category) {
-      setEditingTxId(null);
+  };
+
+  const handleSaveInlineEdit = async (tx: KvTransaction) => {
+    setErrorMsg(null);
+    const parsedAmt = parseCOPInput(editAmountInput);
+    if (parsedAmt <= 0 || !editDate) {
+      setErrorMsg('Ingresa un monto mayor a $ 0 COP y una fecha válida.');
       return;
     }
+
     setUpdatingTxId(tx.id);
     try {
-      await onUpdateTransactionCategory(tx.id, nextCategory);
+      await onEditTransaction(tx.id, {
+        category: editCategory.trim() || tx.category,
+        amount: parsedAmt,
+        description: editDescription.trim() || editCategory.trim() || tx.category,
+        date: editDate,
+        debt_id: tx.type === 'expense' ? editDebtId || null : null,
+      });
       setEditingTxId(null);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'No se pudo actualizar la categoría del movimiento.'
+        err instanceof Error ? err.message : 'No se pudo actualizar el movimiento.'
       );
     } finally {
       setUpdatingTxId(null);
@@ -133,16 +211,22 @@ export function TransactionsView({
 
     setSubmitting(true);
     try {
+      const linkedDebtId =
+        type === 'expense' && linkedTarget.startsWith('debt:')
+          ? linkedTarget.slice(5)
+          : null;
+
       await onAddTransaction({
         type,
         category,
         amount: parsedAmount,
         description: description.trim() || category,
         date,
-        debt_id: null,
+        debt_id: linkedDebtId,
       });
       setAmountInput('');
       setDescription('');
+      setLinkedTarget('');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el movimiento.');
     } finally {
@@ -249,6 +333,68 @@ export function TransactionsView({
             </button>
           </div>
         </div>
+
+        {/* Vincular a compromiso (Deudas activas o Mensualidades) cuando es Gasto */}
+        {type === 'expense' && (activeDebts.length > 0 || activeSubscriptions.length > 0) && (
+          <div className="rounded-xl bg-[#0b0a12] border border-purple-500/20 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="text-xs font-semibold text-purple-200 inline-flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-purple-400" />
+                Vincular a deuda o mensualidad (opcional · Abono a deuda)
+              </label>
+              {linkedTarget && (
+                <button
+                  type="button"
+                  onClick={() => setLinkedTarget('')}
+                  className="text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                >
+                  Desvincular
+                </button>
+              )}
+            </div>
+            <select
+              value={linkedTarget}
+              onChange={(e) => handleLinkedTargetChange(e.target.value)}
+              className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm cursor-pointer"
+            >
+              <option value="" className="bg-[#12101c] text-zinc-300">
+                Movimiento libre (sin vincular)
+              </option>
+              {activeDebts.length > 0 && (
+                <optgroup label="Deudas activas (Abono / Cuota)" className="bg-[#12101c] text-white">
+                  {activeDebts.map((debt) => (
+                    <option key={debt.id} value={`debt:${debt.id}`} className="bg-[#12101c] text-white">
+                      {debt.name} ({debt.creditor}) · Saldo: {formatCOP(debt.remaining_amount, false)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {activeSubscriptions.length > 0 && (
+                <optgroup
+                  label="Mensualidades / Casa / Conectividad"
+                  className="bg-[#12101c] text-white"
+                >
+                  {activeSubscriptions.map((sub) => (
+                    <option key={sub.id} value={`sub:${sub.id}`} className="bg-[#12101c] text-white">
+                      {sub.name} ({sub.category}) · {formatCOP(getEffectiveSubscriptionAmount(sub, date || getTodayISO()), false)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            {linkedTarget.startsWith('debt:') && (
+              <p className="text-[11px] text-emerald-300">
+                Modo Abono a Deuda activo: descontará automáticamente el monto del saldo pendiente y
+                actualizará el calendario de cuotas en la fecha elegida.
+              </p>
+            )}
+            {linkedTarget.startsWith('sub:') && (
+              <p className="text-[11px] text-purple-300">
+                Se sincronizará automáticamente como pago de esta mensualidad en la fecha elegida.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Category pills */}
         <div className="space-y-1.5">
@@ -416,11 +562,12 @@ export function TransactionsView({
           <div className="divide-y divide-zinc-800/70">
             {filteredTransactions.map((tx) => {
               const isIncome = tx.type === 'income';
-              const isEditingCat = editingTxId === tx.id;
-              const isUpdatingCat = updatingTxId === tx.id;
+              const isEditingRow = editingTxId === tx.id;
+              const isUpdatingRow = updatingTxId === tx.id;
+              const linkedDebt = tx.debt_id ? debtById.get(tx.debt_id) : null;
               const rowCategoryOptions = Array.from(
                 new Set<string>([
-                  ...(isIncome ? INCOME_CATEGORIES : EXPENSE_CATEGORIES),
+                  ...(isIncome ? INCOME_CATEGORIES : [...EXPENSE_CATEGORIES, ...SUBSCRIPTION_CATEGORIES]),
                   tx.category,
                 ])
               );
@@ -428,89 +575,175 @@ export function TransactionsView({
               return (
                 <div
                   key={tx.id}
-                  className="p-4 flex items-center justify-between gap-3 hover:bg-purple-500/[0.04] transition-colors"
+                  className="p-4 space-y-3 hover:bg-purple-500/[0.04] transition-colors"
                 >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                        isIncome
-                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
-                          : 'bg-purple-500/15 text-purple-300 border border-purple-500/25'
-                      }`}
-                    >
-                      {isIncome ? (
-                        <ArrowUpCircle className="w-5 h-5" />
-                      ) : (
-                        <ArrowDownCircle className="w-5 h-5" />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-white truncate">
-                        {tx.description || tx.category}
-                      </p>
-                      <div className="flex items-center gap-2 text-xs text-zinc-400 mt-1 flex-wrap">
-                        {isEditingCat ? (
-                          <div className="inline-flex items-center gap-1.5 max-w-full">
-                            <select
-                              aria-label="Cambiar categoría"
-                              disabled={isUpdatingCat}
-                              value={tx.category}
-                              onChange={(e) => void handleCategoryChange(tx, e.target.value)}
-                              className="vault-input min-h-[36px] rounded-lg px-2 py-1 text-xs text-white max-w-[170px] cursor-pointer"
-                            >
-                              {rowCategoryOptions.map((cat) => (
-                                <option
-                                  key={cat}
-                                  value={cat}
-                                  className="bg-[#12101c] text-white"
-                                >
-                                  {cat}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => setEditingTxId(null)}
-                              title="Cancelar cambio"
-                              className="p-1.5 rounded-lg text-zinc-400 hover:text-white cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                          isIncome
+                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
+                            : 'bg-purple-500/15 text-purple-300 border border-purple-500/25'
+                        }`}
+                      >
+                        {isIncome ? (
+                          <ArrowUpCircle className="w-5 h-5" />
                         ) : (
+                          <ArrowDownCircle className="w-5 h-5" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-white truncate">
+                          {tx.description || tx.category}
+                        </p>
+                        <div className="flex items-center gap-2 text-xs text-zinc-400 mt-1 flex-wrap">
                           <button
                             type="button"
-                            onClick={() => setEditingTxId(tx.id)}
-                            title="Cambiar categoría"
+                            onClick={() => openInlineEdit(tx)}
+                            title="Editar movimiento o categoría"
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 hover:border-purple-500/50 text-zinc-300 hover:text-purple-200 transition-colors cursor-pointer"
                           >
                             <span>{tx.category}</span>
                             <Pencil className="w-2.5 h-2.5 opacity-70" />
                           </button>
-                        )}
-                        <span>{formatShortDate(tx.date)}</span>
+                          {linkedDebt && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-600/20 border border-purple-500/35 text-purple-200 text-[11px]">
+                              <Link2 className="w-2.5 h-2.5" />
+                              {linkedDebt.name}
+                            </span>
+                          )}
+                          <span>{formatShortDate(tx.date)}</span>
+                        </div>
                       </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+                      <span
+                        className={`text-sm sm:text-base font-bold tabular-nums ${
+                          isIncome ? 'text-emerald-400' : 'text-zinc-100'
+                        }`}
+                      >
+                        {isIncome ? '+' : '-'}
+                        {formatCOP(tx.amount)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isEditingRow ? setEditingTxId(null) : openInlineEdit(tx)
+                        }
+                        title="Editar movimiento"
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-zinc-400 hover:text-purple-300 hover:bg-purple-500/10 transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteTransaction(tx.id)}
+                        title="Eliminar movimiento"
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                    <span
-                      className={`text-sm sm:text-base font-bold tabular-nums ${
-                        isIncome ? 'text-emerald-400' : 'text-zinc-100'
-                      }`}
-                    >
-                      {isIncome ? '+' : '-'}
-                      {formatCOP(tx.amount)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteTransaction(tx.id)}
-                      title="Eliminar movimiento"
-                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                  {/* Panel de edición inline (monto, fecha, categoría, descripción y deuda vinculada) */}
+                  {isEditingRow && (
+                    <div className="rounded-xl bg-[#0b0a12] border border-purple-500/30 p-3.5 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-medium text-zinc-400">Categoría</label>
+                          <select
+                            value={editCategory}
+                            onChange={(e) => setEditCategory(e.target.value)}
+                            className="vault-input w-full min-h-[44px] rounded-lg px-2.5 py-2 text-xs text-white cursor-pointer"
+                          >
+                            {rowCategoryOptions.map((cat) => (
+                              <option key={cat} value={cat} className="bg-[#12101c] text-white">
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-medium text-zinc-400">
+                            Monto (COP)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={editAmountInput}
+                            onChange={(e) => setEditAmountInput(e.target.value)}
+                            className="vault-input w-full min-h-[44px] rounded-lg px-2.5 py-2 text-xs text-white"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-medium text-zinc-400">Fecha</label>
+                          <input
+                            type="date"
+                            value={editDate}
+                            onChange={(e) => setEditDate(e.target.value)}
+                            className="vault-input w-full min-h-[44px] rounded-lg px-2.5 py-2 text-xs text-white"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-medium text-zinc-400">
+                            Descripción
+                          </label>
+                          <input
+                            type="text"
+                            value={editDescription}
+                            onChange={(e) => setEditDescription(e.target.value)}
+                            className="vault-input w-full min-h-[44px] rounded-lg px-2.5 py-2 text-xs text-white"
+                          />
+                        </div>
+                      </div>
+
+                      {!isIncome && debts.length > 0 && (
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-medium text-zinc-400">
+                            Deuda vinculada (opcional)
+                          </label>
+                          <select
+                            value={editDebtId}
+                            onChange={(e) => setEditDebtId(e.target.value)}
+                            className="vault-input w-full min-h-[44px] rounded-lg px-2.5 py-2 text-xs text-white cursor-pointer"
+                          >
+                            <option value="" className="bg-[#12101c] text-zinc-300">
+                              Sin deuda vinculada
+                            </option>
+                            {debts.map((d) => (
+                              <option key={d.id} value={d.id} className="bg-[#12101c] text-white">
+                                {d.name} ({d.creditor}) · Saldo: {formatCOP(d.remaining_amount, false)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingTxId(null)}
+                          className="min-h-[44px] px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-white cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isUpdatingRow}
+                          onClick={() => void handleSaveInlineEdit(tx)}
+                          className="neon-button min-h-[44px] px-4 py-1.5 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          {isUpdatingRow ? 'Guardando...' : 'Guardar cambios'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
