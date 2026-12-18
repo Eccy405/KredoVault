@@ -65,18 +65,46 @@ export function formatMonthLabel(monthKey: string): string {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
+const SHORT_MONTHS_ES = [
+  'ene',
+  'feb',
+  'mar',
+  'abr',
+  'may',
+  'jun',
+  'jul',
+  'ago',
+  'sep',
+  'oct',
+  'nov',
+  'dic',
+] as const;
+
+/**
+ * Formatea una fecha YYYY-MM-DD a formato corto limpio en español sin "de":
+ * Ej: "2026-10-15" (mismo año) -> "15 oct"
+ * Ej: "2027-01-15" (otro año)  -> "15 ene 2027"
+ */
+export function formatDayMonthShort(isoDate: string, referenceYear?: string): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!y || !m || !d || m < 1 || m > 12) return isoDate;
+  const monthShort = SHORT_MONTHS_ES[m - 1];
+  if (referenceYear && String(y) !== referenceYear) {
+    return `${d} ${monthShort} ${y}`;
+  }
+  return `${d} ${monthShort}`;
+}
+
 /**
  * Formatea una fecha YYYY-MM-DD a "11 dic 2026".
  */
 export function formatShortDate(isoDate: string): string {
   const [y, m, d] = isoDate.split('-').map(Number);
-  if (!y || !m || !d) return isoDate;
-  const date = new Date(y, m - 1, d);
-  return new Intl.DateTimeFormat('es-CO', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date);
+  if (!y || !m || !d || m < 1 || m > 12) return isoDate;
+  return `${d} ${SHORT_MONTHS_ES[m - 1]} ${y}`;
 }
 
 /**

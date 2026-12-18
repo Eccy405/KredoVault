@@ -268,9 +268,64 @@ export function getNextDebtPaymentInfo(
 }
 
 /**
+ * Genera el cronograma completo de `totalInstallments` fechas ('YYYY-MM-DD') anclado
+ * exactamente en `debt.first_payment_date`, avanzando según la frecuencia de la deuda:
+ * - 'payday': fechas hábiles de Salario + 18 festivos oficiales de Colombia (`salary.ts`)
+ * - 'biweekly': día 15 y último día del mes
+ * - 'fixed' / 'custom': días seleccionados mes a mes
+ *
+ * Retorna `null` si la deuda no tiene `first_payment_date` configurada.
+ */
+export function generateDebtInstallmentSchedule(
+  debt: Pick<KvDebt, 'due_day' | 'payment_schedule' | 'payment_days' | 'first_payment_date'>,
+  salaryConfig: KvSalaryConfig | null,
+  totalInstallments: number
+): string[] | null {
+  const anchorISO = debt.first_payment_date?.trim() || null;
+  if (!anchorISO || totalInstallments <= 0) return null;
+
+  const schedule = debt.payment_schedule ?? 'fixed';
+  const days = debt.payment_days ?? [debt.due_day];
+  const dates: string[] = [];
+  let monthCursor = anchorISO.slice(0, 7);
+
+  // Límite de seguridad de 240 meses (20 años)
+  for (let iter = 0; iter < 240 && dates.length < totalInstallments; iter++) {
+    if (schedule === 'payday') {
+      const salaryPayments = calculateMonthlySalaryPayments(
+        monthCursor,
+        salaryConfig ?? DEFAULT_SALARY_CONFIG
+      );
+      for (const p of salaryPayments) {
+        if (p.actualDate < anchorISO && p.nominalDate < anchorISO) continue;
+        dates.push(p.actualDate);
+        if (dates.length >= totalInstallments) break;
+      }
+    } else {
+      const monthDates = getDebtScheduledDatesForMonth(
+        schedule,
+        days,
+        debt.due_day,
+        monthCursor,
+        salaryConfig
+      );
+
+      for (const item of monthDates) {
+        if (item.dateISO < anchorISO) continue;
+        dates.push(item.dateISO);
+        if (dates.length >= totalInstallments) break;
+      }
+    }
+
+    monthCursor = shiftMonthKey(monthCursor, 1);
+  }
+
+  return dates;
+}
+
+/**
  * Genera una lista de fechas estimadas ('YYYY-MM-DD') para las próximas `count` cuotas pendientes
- * de una deuda, respetando `first_payment_date` (periodo de gracia), programación de días,
- * y festivos de Colombia (cuando es 'payday').
+ * cuando la deuda NO tiene `first_payment_date` anclada.
  */
 export function getUpcomingDebtInstallmentDates(
   debt: Pick<KvDebt, 'due_day' | 'payment_schedule' | 'payment_days' | 'first_payment_date'>,

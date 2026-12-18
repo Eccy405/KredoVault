@@ -18,7 +18,13 @@ import {
   Trash2,
   Wifi,
 } from 'lucide-react';
-import { formatCOP, formatShortDate, getTodayISO, parseCOPInput } from '../lib/format';
+import {
+  formatCOP,
+  formatDayMonthShort,
+  formatShortDate,
+  getTodayISO,
+  parseCOPInput,
+} from '../lib/format';
 import {
   addMonthsToTodayISO,
   getBillingCycleLabel,
@@ -64,14 +70,6 @@ interface SubscriptionsViewProps {
   onToggleActive: (sub: KvSubscription) => Promise<unknown>;
   onPaySubscription: (sub: KvSubscription) => Promise<unknown>;
   onDeleteSubscription: (id: string) => Promise<void>;
-}
-
-function formatDayMonthCompact(isoDate: string, currentYear: string): string {
-  const short = formatShortDate(isoDate);
-  if (isoDate.startsWith(currentYear)) {
-    return short.replace(/\s\d{4}$/, '');
-  }
-  return short;
 }
 
 export function SubscriptionsView({
@@ -1013,7 +1011,7 @@ export function SubscriptionsView({
                             >
                               <div className="flex items-center justify-between gap-1">
                                 <span className="text-xs font-bold text-emerald-100 truncate">
-                                  {formatDayMonthCompact(tx.date, currentYear)}
+                                  {formatDayMonthShort(tx.date, currentYear)}
                                 </span>
                                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                               </div>

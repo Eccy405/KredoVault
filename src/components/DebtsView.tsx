@@ -16,9 +16,17 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { formatCOP, formatMonthLabel, formatShortDate, getTodayISO, parseCOPInput } from '../lib/format';
+import {
+  formatCOP,
+  formatDayMonthShort,
+  formatMonthLabel,
+  formatShortDate,
+  getTodayISO,
+  parseCOPInput,
+} from '../lib/format';
 import {
   DEBT_SCHEDULE_OPTIONS,
+  generateDebtInstallmentSchedule,
   getDebtPaymentsPerMonth,
   getDebtScheduledDatesForMonth,
   getUpcomingDebtInstallmentDates,
@@ -80,14 +88,6 @@ interface DebtsViewProps {
     addToCurrentBalance: boolean
   ) => Promise<unknown>;
   onDeleteLoanGiven: (id: string) => Promise<void>;
-}
-
-function formatDayMonthCompact(isoDate: string, currentYear: string): string {
-  const short = formatShortDate(isoDate); // ej. "15 dic 2026"
-  if (isoDate.startsWith(currentYear)) {
-    return short.replace(/\s\d{4}$/, '');
-  }
-  return short;
 }
 
 export function DebtsView({
@@ -866,14 +866,14 @@ export function DebtsView({
                     <span className="text-zinc-400">
                       Próximos pagos ({formatMonthLabel(selectedMonth)}):
                     </span>
-                    {formScheduledPreview.map((item) => (
-                      <span
-                        key={item.dateISO}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600/20 border border-purple-400/40 text-purple-100 font-semibold tabular-nums"
-                      >
-                        {formatShortDate(item.dateISO).replace(/\s\d{4}$/, '')}
-                      </span>
-                    ))}
+                      {formScheduledPreview.map((item) => (
+                        <span
+                          key={item.dateISO}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600/20 border border-purple-400/40 text-purple-100 font-semibold tabular-nums"
+                        >
+                          {formatDayMonthShort(item.dateISO, currentYear)}
+                        </span>
+                      ))}
                   </div>
                 </div>
               )}
@@ -1010,17 +1010,28 @@ export function DebtsView({
                         }
                       }
 
-                      const estimatedDates = getUpcomingDebtInstallmentDates(
+                      // Cronograma real anclado en first_payment_date (si existe)
+                      const anchoredSchedule = generateDebtInstallmentSchedule(
                         debt,
                         salaryConfig,
-                        pendingSlotsCount,
-                        paidCount
+                        totalSlots
                       );
+
+                      // Fallback solo si la deuda no tiene first_payment_date configurada
+                      const fallbackPendingDates = anchoredSchedule
+                        ? []
+                        : getUpcomingDebtInstallmentDates(
+                            debt,
+                            salaryConfig,
+                            pendingSlotsCount,
+                            paidCount
+                          );
 
                       const tiles: Array<{
                         number: number;
                         status: 'paid' | 'grace' | 'pending';
                         dateLabel: string;
+                        subLabel?: string;
                         amount?: number;
                       }> = [];
 
@@ -1028,24 +1039,38 @@ export function DebtsView({
                       for (let num = 1; num <= totalSlots; num++) {
                         const matchedTx = txBySlot.get(num);
                         const isPaidSlot = Boolean(matchedTx) || num <= paidSlotsCount;
+                        const scheduledISO = anchoredSchedule?.[num - 1] ?? null;
 
                         if (isPaidSlot) {
-                          tiles.push({
-                            number: num,
-                            status: 'paid',
-                            dateLabel: matchedTx
-                              ? formatDayMonthCompact(matchedTx.date, currentYear)
-                              : 'Previo al historial',
-                            amount: matchedTx?.amount,
-                          });
+                          if (matchedTx) {
+                            tiles.push({
+                              number: num,
+                              status: 'paid',
+                              dateLabel: formatDayMonthShort(matchedTx.date, currentYear),
+                              amount: matchedTx.amount,
+                            });
+                          } else if (scheduledISO) {
+                            tiles.push({
+                              number: num,
+                              status: 'paid',
+                              dateLabel: formatDayMonthShort(scheduledISO, currentYear),
+                              subLabel: 'Previo',
+                            });
+                          } else {
+                            tiles.push({
+                              number: num,
+                              status: 'paid',
+                              dateLabel: 'Previo',
+                            });
+                          }
                         } else {
-                          const estISO = estimatedDates[pendingIdx];
+                          const targetISO = scheduledISO ?? fallbackPendingDates[pendingIdx] ?? null;
                           pendingIdx += 1;
                           tiles.push({
                             number: num,
                             status: inGrace ? 'grace' : 'pending',
-                            dateLabel: estISO
-                              ? `Est. ${formatDayMonthCompact(estISO, currentYear)}`
+                            dateLabel: targetISO
+                              ? formatDayMonthShort(targetISO, currentYear)
                               : 'Por programar',
                           });
                         }
@@ -1261,6 +1286,12 @@ export function DebtsView({
                                 </div>
                                 <p className="text-[11px] font-medium truncate opacity-90">
                                   {tile.dateLabel}
+                                  {tile.subLabel && (
+                                    <span className="text-[10px] text-emerald-300/70">
+                                      {' '}
+                                      · {tile.subLabel}
+                                    </span>
+                                  )}
                                 </p>
                                 {tile.amount != null && (
                                   <p className="text-[10px] text-emerald-300/90 tabular-nums truncate">
