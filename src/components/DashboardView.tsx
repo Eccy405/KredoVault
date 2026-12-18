@@ -24,7 +24,9 @@ import {
   parseCOPInput,
 } from '../lib/format';
 import { computeDebtProgress } from '../lib/debts';
+import type { DebtPaymentOptions } from '../lib/debtInterest';
 import { getNextUpcomingSalaryPayment } from '../lib/salary';
+import { DebtPaymentConfirmModal } from './DebtPaymentConfirmModal';
 import {
   getSubscriptionGroup,
   getSubscriptionGroupLabel,
@@ -37,6 +39,7 @@ import type {
   KvSalaryConfig,
   KvSavingsGoal,
   KvSubscription,
+  KvTransaction,
   MonthlyCashflowMetrics,
   NavigateOptions,
   PeriodPaymentSummary,
@@ -47,12 +50,19 @@ interface DashboardViewProps {
   periodPaymentSummary: PeriodPaymentSummary;
   payingKeys: Record<string, boolean>;
   debts: KvDebt[];
+  transactions: KvTransaction[];
   subscriptions: KvSubscription[];
   savingsGoals: KvSavingsGoal[];
   salaryConfig: KvSalaryConfig | null;
   onNavigate: (tab: ActiveTab, options?: NavigateOptions) => void;
   onUpdateInitialBalance: (newInitialBalance: number) => Promise<unknown>;
-  onQuickPayDebt: (debt: KvDebt) => Promise<unknown>;
+  onQuickPayDebt: (
+    debt: KvDebt,
+    customAmount?: number,
+    customDate?: string,
+    customDescription?: string,
+    extraOptions?: Pick<DebtPaymentOptions, 'isCapitalAbono' | 'applyInterestToAbono'>
+  ) => Promise<unknown>;
   onQuickPaySubscription: (sub: KvSubscription) => Promise<void>;
 }
 
@@ -68,6 +78,7 @@ export function DashboardView({
   periodPaymentSummary,
   payingKeys,
   debts,
+  transactions,
   subscriptions,
   savingsGoals,
   salaryConfig,
@@ -79,6 +90,7 @@ export function DashboardView({
   const [editingBalance, setEditingBalance] = useState(false);
   const [initialBalanceInput, setInitialBalanceInput] = useState('');
   const [savingBalance, setSavingBalance] = useState(false);
+  const [confirmDebtModal, setConfirmDebtModal] = useState<KvDebt | null>(null);
 
   const {
     debtStatusById,
@@ -161,7 +173,7 @@ export function DashboardView({
     if (!closestPayment) return;
     if (payingKeys[closestPayment.itemKey]) return;
     if (closestPayment.kind === 'debt') {
-      await onQuickPayDebt(closestPayment.debt);
+      setConfirmDebtModal(closestPayment.debt);
     } else {
       await onQuickPaySubscription(closestPayment.subscription);
     }
@@ -1060,7 +1072,7 @@ export function DashboardView({
                           disabled={Boolean(payingKeys[lockKey])}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void onQuickPayDebt(debt);
+                            setConfirmDebtModal(debt);
                           }}
                           className="min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 disabled:opacity-45 cursor-pointer"
                         >
@@ -1292,6 +1304,14 @@ export function DashboardView({
           Ver Ahorros y Metas →
         </span>
       </section>
+      {/* Modal de confirmación de monto al pagar deuda */}
+      <DebtPaymentConfirmModal
+        debt={confirmDebtModal}
+        transactions={transactions}
+        isSubmitting={Boolean(confirmDebtModal && payingKeys[`debt:${confirmDebtModal.id}`])}
+        onClose={() => setConfirmDebtModal(null)}
+        onConfirm={onQuickPayDebt}
+      />
     </div>
   );
 }

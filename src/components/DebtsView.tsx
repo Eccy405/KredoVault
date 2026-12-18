@@ -33,6 +33,12 @@ import {
   getUpcomingDebtInstallmentDates,
   sanitizePaymentDays,
 } from '../lib/debts';
+import {
+  computeDebtInterestSummary,
+  splitInstallmentCapitalAndInterest,
+  type DebtPaymentOptions,
+} from '../lib/debtInterest';
+import { DebtPaymentConfirmModal } from './DebtPaymentConfirmModal';
 import { addMonthsToTodayISO, isDebtInGracePeriod } from '../lib/subscriptions';
 import {
   readAllDebtInstallmentOverrides,
@@ -86,7 +92,8 @@ interface DebtsViewProps {
     debt: KvDebt,
     customAmount?: number,
     customDate?: string,
-    customDescription?: string
+    customDescription?: string,
+    extraOptions?: Pick<DebtPaymentOptions, 'isCapitalAbono' | 'applyInterestToAbono'>
   ) => Promise<unknown>;
   onEditTransaction: (
     id: string,
@@ -162,11 +169,11 @@ export function DebtsView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expandedDebtIds, setExpandedDebtIds] = useState<Record<string, boolean>>({});
 
-  // Abono personalizado inline en Deudas
-  const [abonoDebtId, setAbonoDebtId] = useState<string | null>(null);
-  const [abonoAmountInput, setAbonoAmountInput] = useState('');
-  const [abonoDate, setAbonoDate] = useState(getTodayISO());
-  const [savingAbono, setSavingAbono] = useState(false);
+  // Modal de confirmación de pago / abono
+  const [confirmDebtModal, setConfirmDebtModal] = useState<{
+    debt: KvDebt;
+    mode: 'same' | 'different';
+  } | null>(null);
 
   // Editor inline de cuota del calendario + overrides locales
   const [installmentOverrides, setInstallmentOverrides] = useState<
@@ -418,40 +425,9 @@ export function DebtsView({
     }
   };
 
-  const handlePayDebt = async (debt: KvDebt) => {
+  const openPayModal = (debt: KvDebt, mode: 'same' | 'different' = 'same') => {
     setErrorMsg(null);
-    await onPayInstallment(debt);
-  };
-
-  const openAbonoForm = (debt: KvDebt) => {
-    setAbonoDebtId(debt.id);
-    setAbonoAmountInput(String(Math.round(Math.min(debt.monthly_payment, debt.remaining_amount))));
-    setAbonoDate(getTodayISO());
-    setErrorMsg(null);
-  };
-
-  const handleAbonoSubmit = async (debt: KvDebt) => {
-    const amount = parseCOPInput(abonoAmountInput);
-    if (amount <= 0) {
-      setErrorMsg('Ingresa un monto de abono válido mayor a $ 0 COP.');
-      return;
-    }
-    setErrorMsg(null);
-    setSavingAbono(true);
-    try {
-      await onPayInstallment(
-        debt,
-        amount,
-        abonoDate || getTodayISO(),
-        amount < debt.monthly_payment * 0.9
-          ? `Abono a deuda - ${debt.name} (${debt.creditor})`
-          : undefined
-      );
-      setAbonoDebtId(null);
-      setAbonoAmountInput('');
-    } finally {
-      setSavingAbono(false);
-    }
+    setConfirmDebtModal({ debt, mode });
   };
 
   const openTileEditor = (
@@ -1115,6 +1091,7 @@ export function DebtsView({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {debts.map((debt) => {
                 const progressMetrics = computeDebtProgress(debt);
+                const interestSummary = computeDebtInterestSummary(debt);
                 const {
                   isPaidOff,
                   paidAmount,
@@ -1215,6 +1192,8 @@ export function DebtsView({
                         isoDate: string | null;
                         subLabel?: string;
                         amount?: number;
+                        capitalPortion: number;
+                        interestPortion: number;
                         matchedTx: KvTransaction | null;
                         matchedTxId: string | null;
                       }> = [];
@@ -1231,12 +1210,19 @@ export function DebtsView({
                           if (matchedTx) {
                             const isEarly =
                               Boolean(scheduledISO) && matchedTx.date < (scheduledISO as string);
+                            const split = splitInstallmentCapitalAndInterest(
+                              debt,
+                              matchedTx.amount,
+                              { txDescription: matchedTx.description }
+                            );
                             tiles.push({
                               number: num,
                               status: isEarly ? 'early' : 'paid',
                               dateLabel: formatDayMonthShort(matchedTx.date, currentYear),
                               isoDate: matchedTx.date,
                               amount: matchedTx.amount,
+                              capitalPortion: split.capitalPortion,
+                              interestPortion: split.interestPortion,
                               matchedTx,
                               matchedTxId: matchedTx.id,
                             });
@@ -1247,6 +1233,8 @@ export function DebtsView({
                               dateLabel: formatDayMonthShort(scheduledISO, currentYear),
                               isoDate: scheduledISO,
                               subLabel: slotOverride?.customDate ? undefined : 'Previo',
+                              capitalPortion: interestSummary.estimatedPerInstallmentCapital,
+                              interestPortion: interestSummary.estimatedPerInstallmentInterest,
                               matchedTx: null,
                               matchedTxId: null,
                             });
@@ -1256,6 +1244,8 @@ export function DebtsView({
                               status: 'paid',
                               dateLabel: 'Previo',
                               isoDate: null,
+                              capitalPortion: interestSummary.estimatedPerInstallmentCapital,
+                              interestPortion: interestSummary.estimatedPerInstallmentInterest,
                               matchedTx: null,
                               matchedTxId: null,
                             });
@@ -1274,6 +1264,8 @@ export function DebtsView({
                               ? formatDayMonthShort(targetISO, currentYear)
                               : 'Por programar',
                             isoDate: targetISO,
+                            capitalPortion: interestSummary.estimatedPerInstallmentCapital,
+                            interestPortion: interestSummary.estimatedPerInstallmentInterest,
                             matchedTx: null,
                             matchedTxId: null,
                           });
@@ -1388,6 +1380,25 @@ export function DebtsView({
                           <p className="text-sm font-bold text-white tabular-nums break-words">
                             {formatCOP(debt.remaining_amount)}
                           </p>
+                        </div>
+                        <div className="min-w-0 pt-2 border-t border-zinc-800/70">
+                          <p className="text-[11px] text-zinc-500">Capital Inicial</p>
+                          <p className="text-xs font-semibold text-zinc-200 tabular-nums break-words">
+                            {formatCOP(interestSummary.baseCapital, false)}
+                          </p>
+                        </div>
+                        <div className="min-w-0 pt-2 border-t border-zinc-800/70">
+                          <p className="text-[11px] text-zinc-500">Monto Completo</p>
+                          <p className="text-xs font-semibold text-purple-200 tabular-nums break-words">
+                            {formatCOP(interestSummary.fullAmountWithInterest, false)}
+                          </p>
+                          {interestSummary.hasInterest ? (
+                            <p className="text-[10px] text-amber-300/90 tabular-nums">
+                              Intereses: {formatCOP(interestSummary.totalInterest, false)}
+                            </p>
+                          ) : (
+                            <p className="text-[10px] text-zinc-500">Sin intereses</p>
+                          )}
                         </div>
                       </div>
 
@@ -1516,11 +1527,20 @@ export function DebtsView({
                                       </span>
                                     )}
                                   </p>
-                                  {tile.amount != null && (
-                                    <p className="text-[10px] text-emerald-300/90 tabular-nums truncate w-full">
-                                      {formatCOP(tile.amount, false)}
+                                  <div className="w-full space-y-0.5 text-[10px] tabular-nums">
+                                    <p className="text-zinc-300/90 truncate">
+                                      Cap. {formatCOP(tile.capitalPortion, false)}
                                     </p>
-                                  )}
+                                    <p
+                                      className={`truncate ${
+                                        tile.interestPortion > 0
+                                          ? 'text-amber-300/90'
+                                          : 'text-zinc-500'
+                                      }`}
+                                    >
+                                      Int. {formatCOP(tile.interestPortion, false)}
+                                    </p>
+                                  </div>
                                 </button>
                               );
                             })}
@@ -1652,65 +1672,6 @@ export function DebtsView({
                           )}
                         </div>
                       )}
-
-                      {/* Mini formulario inline de Abono a deuda */}
-                      {abonoDebtId === debt.id && !isPaidOff && (
-                        <div className="rounded-xl bg-[#0b0a12] border border-purple-500/35 p-3 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-purple-200">
-                              Registrar abono a {debt.name}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setAbonoDebtId(null)}
-                              className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
-                            >
-                              Cerrar
-                            </button>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            <div className="space-y-1">
-                              <label className="text-[11px] text-zinc-400">
-                                Monto del abono (COP)
-                              </label>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                value={abonoAmountInput}
-                                onChange={(e) => setAbonoAmountInput(e.target.value)}
-                                placeholder="Ej. 100000"
-                                className="vault-input w-full min-h-[44px] rounded-lg px-3 py-2 text-xs text-white"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="text-[11px] text-zinc-400">Fecha del pago</label>
-                              <input
-                                type="date"
-                                value={abonoDate}
-                                onChange={(e) => setAbonoDate(e.target.value)}
-                                className="vault-input w-full min-h-[44px] rounded-lg px-3 py-2 text-xs text-white"
-                              />
-                            </div>
-                          </div>
-                          <div className="flex justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setAbonoDebtId(null)}
-                              className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-white cursor-pointer"
-                            >
-                              Cancelar
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingAbono}
-                              onClick={() => void handleAbonoSubmit(debt)}
-                              className="neon-button min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
-                            >
-                              {savingAbono ? 'Registrando...' : 'Confirmar abono'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </div>
 
                     <div className="flex flex-col sm:flex-row gap-2">
@@ -1719,7 +1680,7 @@ export function DebtsView({
                         disabled={isPaidOff || isPayingThis}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void handlePayDebt(debt);
+                          openPayModal(debt, 'same');
                         }}
                         className="neon-button min-h-[44px] flex-1 py-2.5 px-3 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                       >
@@ -1737,12 +1698,11 @@ export function DebtsView({
                           disabled={isPayingThis}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (abonoDebtId === debt.id) setAbonoDebtId(null);
-                            else openAbonoForm(debt);
+                            openPayModal(debt, 'different');
                           }}
                           className="min-h-[44px] px-3.5 py-2.5 rounded-xl text-xs font-semibold border border-purple-500/40 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 transition-colors shrink-0 cursor-pointer"
                         >
-                          Abonar / Otra fecha
+                          Abonar / Otro monto
                         </button>
                       )}
                     </div>
@@ -2094,6 +2054,17 @@ export function DebtsView({
           )}
         </div>
       )}
+      {/* Modal de confirmación de monto / abono al pagar deuda */}
+      <DebtPaymentConfirmModal
+        debt={confirmDebtModal?.debt ?? null}
+        initialMode={confirmDebtModal?.mode ?? 'same'}
+        transactions={transactions}
+        isSubmitting={Boolean(
+          confirmDebtModal && payingKeys[`debt:${confirmDebtModal.debt.id}`]
+        )}
+        onClose={() => setConfirmDebtModal(null)}
+        onConfirm={onPayInstallment}
+      />
     </div>
   );
 }

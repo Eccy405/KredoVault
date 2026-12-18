@@ -24,6 +24,8 @@ const DEBT_SCHEDULE_FALLBACK_KEY = 'eccyplan_debt_schedules_v1';
 interface CachedDebtSchedule {
   payment_schedule: DebtPaymentSchedule;
   payment_days: number[];
+  interest_rate?: number;
+  abono_applies_interest?: boolean;
 }
 
 function readLocalDebtSchedules(): Record<string, CachedDebtSchedule> {
@@ -41,12 +43,20 @@ function readLocalDebtSchedules(): Record<string, CachedDebtSchedule> {
 function saveLocalDebtSchedule(
   debtId: string,
   schedule: DebtPaymentSchedule,
-  days: number[]
+  days: number[],
+  interestRate?: number,
+  abonoAppliesInterest?: boolean
 ): void {
   if (typeof window === 'undefined') return;
   try {
     const map = readLocalDebtSchedules();
-    map[debtId] = { payment_schedule: schedule, payment_days: days };
+    const prev = map[debtId];
+    map[debtId] = {
+      payment_schedule: schedule,
+      payment_days: days,
+      interest_rate: interestRate ?? prev?.interest_rate ?? 0,
+      abono_applies_interest: abonoAppliesInterest ?? prev?.abono_applies_interest ?? false,
+    };
     window.localStorage.setItem(DEBT_SCHEDULE_FALLBACK_KEY, JSON.stringify(map));
   } catch {
     // Ignorar errores de cuota de almacenamiento local
@@ -75,7 +85,9 @@ function isMissingDebtScheduleColumnError(error: unknown): boolean {
     code === '42703' ||
     code === 'PGRST204' ||
     msg.includes('payment_schedule') ||
-    msg.includes('payment_days')
+    msg.includes('payment_days') ||
+    msg.includes('interest_rate') ||
+    msg.includes('abono_applies_interest')
   );
 }
 
@@ -108,6 +120,12 @@ function mapDebtRow(
     due_day: dueDay,
     payment_schedule: normalized.payment_schedule,
     payment_days: normalized.payment_days,
+    interest_rate:
+      row.interest_rate != null ? Number(row.interest_rate) : (fallback?.interest_rate ?? 0),
+    abono_applies_interest:
+      row.abono_applies_interest != null
+        ? Boolean(row.abono_applies_interest)
+        : Boolean(fallback?.abono_applies_interest),
     status: (row.status === 'paid' ? 'paid' : 'active') as KvDebt['status'],
     first_payment_date: row.first_payment_date ? String(row.first_payment_date) : null,
     created_at: String(row.created_at),
@@ -411,6 +429,8 @@ export async function createKvDebt(input: NewKvDebtInput): Promise<KvDebt> {
     ...basePayload,
     payment_schedule: normalized.payment_schedule,
     payment_days: normalized.payment_days,
+    interest_rate: Number(input.interest_rate ?? 0),
+    abono_applies_interest: Boolean(input.abono_applies_interest),
   };
 
   let { data, error } = await client
@@ -432,9 +452,19 @@ export async function createKvDebt(input: NewKvDebtInput): Promise<KvDebt> {
   if (error) throw error;
 
   const createdId = String((data as Record<string, unknown>).id);
-  saveLocalDebtSchedule(createdId, normalized.payment_schedule, normalized.payment_days);
+  saveLocalDebtSchedule(
+    createdId,
+    normalized.payment_schedule,
+    normalized.payment_days,
+    Number(input.interest_rate ?? 0),
+    Boolean(input.abono_applies_interest)
+  );
   return mapDebtRow(data as Record<string, unknown>, {
-    [createdId]: normalized,
+    [createdId]: {
+      ...normalized,
+      interest_rate: Number(input.interest_rate ?? 0),
+      abono_applies_interest: Boolean(input.abono_applies_interest),
+    },
   });
 }
 
@@ -453,6 +483,8 @@ export async function updateKvDebt(
       | 'due_day'
       | 'payment_schedule'
       | 'payment_days'
+      | 'interest_rate'
+      | 'abono_applies_interest'
       | 'status'
       | 'first_payment_date'
     >
@@ -487,6 +519,8 @@ export async function updateKvDebt(
     const fallbackPatch = { ...patch };
     delete fallbackPatch.payment_schedule;
     delete fallbackPatch.payment_days;
+    delete fallbackPatch.interest_rate;
+    delete fallbackPatch.abono_applies_interest;
 
     if (Object.keys(fallbackPatch).length > 0) {
       const retry = await client
@@ -512,8 +546,19 @@ export async function updateKvDebt(
 
   if (error) throw error;
 
-  if (normalizedPatch) {
-    saveLocalDebtSchedule(id, normalizedPatch.payment_schedule, normalizedPatch.payment_days);
+  if (
+    normalizedPatch ||
+    patch.interest_rate !== undefined ||
+    patch.abono_applies_interest !== undefined
+  ) {
+    const existingLocal = readLocalDebtSchedules()[id];
+    saveLocalDebtSchedule(
+      id,
+      normalizedPatch?.payment_schedule ?? existingLocal?.payment_schedule ?? 'fixed',
+      normalizedPatch?.payment_days ?? existingLocal?.payment_days ?? [patch.due_day ?? 15],
+      patch.interest_rate ?? existingLocal?.interest_rate,
+      patch.abono_applies_interest ?? existingLocal?.abono_applies_interest
+    );
   }
   const localMap = readLocalDebtSchedules();
   return mapDebtRow(data as Record<string, unknown>, localMap);

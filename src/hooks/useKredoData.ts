@@ -25,6 +25,10 @@ import {
   getNextDebtPaymentInfo,
 } from '../lib/debts';
 import {
+  computeDebtPaymentImpact,
+  type DebtPaymentOptions,
+} from '../lib/debtInterest';
+import {
   calculateMonthlySalaryPayments,
   type ScheduledSalaryPayment,
 } from '../lib/salary';
@@ -504,6 +508,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
           | 'due_day'
           | 'payment_schedule'
           | 'payment_days'
+          | 'interest_rate'
+          | 'abono_applies_interest'
           | 'status'
           | 'first_payment_date'
         >
@@ -576,27 +582,31 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       debt: KvDebt,
       customAmount?: number,
       customDate?: string,
-      customDescription?: string
+      customDescription?: string,
+      extraOptions?: Pick<DebtPaymentOptions, 'isCapitalAbono' | 'applyInterestToAbono'>
     ) => {
       if (!userId || debt.status === 'paid' || debt.remaining_amount <= 0) return;
 
       const lockKey = `debt:${debt.id}`;
       if (inFlightKeysRef.current.has(lockKey)) return;
 
-      const requestedAmount =
-        customAmount && customAmount > 0 ? customAmount : debt.monthly_payment;
-      const effectiveAmount = Math.min(requestedAmount, debt.remaining_amount);
-      if (effectiveAmount <= 0) return;
+      const impact = computeDebtPaymentImpact(debt, {
+        customAmount,
+        customDate,
+        customDescription,
+        isCapitalAbono: extraOptions?.isCapitalAbono,
+        applyInterestToAbono: extraOptions?.applyInterestToAbono,
+      });
+      if (impact.cashOutflow <= 0) return;
 
-      const debtPatch = computeDebtAfterDelta(debt, effectiveAmount);
+      const debtPatch = {
+        remaining_amount: impact.nextRemaining,
+        paid_installments: impact.nextPaidInstallments,
+        status: impact.nextStatus,
+      };
       const paymentDateISO = customDate?.trim() || getTodayISO();
-      const isPartialAbono =
-        customAmount != null && customAmount > 0 && effectiveAmount < debt.monthly_payment * 0.9;
-      const txDescription =
-        customDescription?.trim() ||
-        (isPartialAbono
-          ? `Abono a deuda - ${debt.name} (${debt.creditor})`
-          : `Cuota #${debtPatch.paid_installments} - ${debt.name} (${debt.creditor})`);
+      const txDescription = impact.txDescription;
+      const effectiveAmount = impact.cashOutflow;
       const tempTxId = `optimistic-debt-${debt.id}-${Date.now()}`;
 
       const prevDebtSnapshot = debt;

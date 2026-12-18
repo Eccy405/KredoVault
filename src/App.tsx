@@ -27,6 +27,7 @@ import { TransactionsView } from './components/TransactionsView';
 import { useKredoData } from './hooks/useKredoData';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { useSubscriptionAlerts } from './hooks/useSubscriptionAlerts';
+import type { DebtPaymentOptions } from './lib/debtInterest';
 import { formatCOP, getCurrentMonthKey } from './lib/format';
 import { buildUrlForTab, parseCurrentRoute } from './lib/routes';
 import { supabase } from './lib/supabase';
@@ -311,14 +312,16 @@ export default function App() {
       debt: KvDebt,
       customAmount?: number,
       customDate?: string,
-      customDescription?: string
+      customDescription?: string,
+      extraOptions?: Pick<DebtPaymentOptions, 'isCapitalAbono' | 'applyInterestToAbono'>
     ) => {
       try {
         const res = await payDebtInstallment(
           debt,
           customAmount,
           customDate,
-          customDescription
+          customDescription,
+          extraOptions
         );
         if (res) {
           showToast(`Pago registrado: ${debt.name} (${formatCOP(res.amount)})`, 'success');
@@ -570,6 +573,7 @@ export default function App() {
                 periodPaymentSummary={periodPaymentSummary}
                 payingKeys={payingKeys}
                 debts={debts}
+                transactions={transactions}
                 subscriptions={subscriptions}
                 savingsGoals={savingsGoals}
                 salaryConfig={salaryConfig}

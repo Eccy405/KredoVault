@@ -93,6 +93,8 @@ export interface KvDebt {
   due_day: number; // 1-31 (día principal / respaldo retrocompatible)
   payment_schedule: DebtPaymentSchedule;
   payment_days: number[]; // Días del mes (1-31) para 'fixed', 'biweekly' o 'custom'
+  interest_rate?: number; // % mensual opcional (fallback 0)
+  abono_applies_interest?: boolean; // Si la entidad cobra interés en abonos extraordinarios (default false)
   status: DebtStatus;
   first_payment_date: string | null; // YYYY-MM-DD (Periodo de gracia opcional)
   created_at: string;
@@ -109,6 +111,8 @@ export interface NewKvDebtInput {
   due_day: number;
   payment_schedule?: DebtPaymentSchedule;
   payment_days?: number[];
+  interest_rate?: number;
+  abono_applies_interest?: boolean;
   status?: DebtStatus;
   first_payment_date?: string | null;
 }
