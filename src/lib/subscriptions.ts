@@ -3,6 +3,7 @@ import type {
   KvDebt,
   KvSalaryConfig,
   KvSubscription,
+  KvTransaction,
   SubscriptionGroup,
 } from '../types/database';
 import { getCurrentMonthKey, getDaysUntilBillingDay, getTodayISO } from './format';
@@ -269,4 +270,196 @@ export function getNextSubscriptionBillingInfo(
 export function getSubscriptionPaymentDescription(subscriptionName: string): string {
   return `Mensualidad: ${subscriptionName}`;
 }
+
+export const SUBSCRIPTION_TRACKING_STORAGE_KEY = 'eccyplan_subscription_tracking_v1';
+
+export interface SubscriptionManualPaidEntry {
+  paidCount: number;
+  markedAt: string; // YYYY-MM-DD
+  note?: string;
+}
+
+export interface SubscriptionTrackingMeta {
+  /** Fecha de inicio de seguimiento / corte por mensualidad (YYYY-MM-DD). */
+  trackingStartDate?: string | null;
+  /** Meses (YYYY-MM) marcados manualmente como pagados sin duplicar kv_transactions. */
+  manualPaidByMonth?: Record<string, SubscriptionManualPaidEntry>;
+}
+
+export interface SubscriptionTrackingStore {
+  /** Fecha global opcional de inicio de seguimiento de la app (YYYY-MM-DD). */
+  appTrackingStartDate?: string | null;
+  bySubId: Record<string, SubscriptionTrackingMeta>;
+}
+
+const EMPTY_TRACKING_STORE: SubscriptionTrackingStore = {
+  appTrackingStartDate: null,
+  bySubId: {},
+};
+
+export function readSubscriptionTrackingStore(): SubscriptionTrackingStore {
+  if (typeof window === 'undefined') return EMPTY_TRACKING_STORE;
+  try {
+    const raw = window.localStorage.getItem(SUBSCRIPTION_TRACKING_STORAGE_KEY);
+    if (!raw) return EMPTY_TRACKING_STORE;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return EMPTY_TRACKING_STORE;
+    return {
+      appTrackingStartDate:
+        typeof parsed.appTrackingStartDate === 'string' && parsed.appTrackingStartDate.trim()
+          ? parsed.appTrackingStartDate.trim()
+          : null,
+      bySubId: parsed.bySubId && typeof parsed.bySubId === 'object' ? parsed.bySubId : {},
+    };
+  } catch {
+    return EMPTY_TRACKING_STORE;
+  }
+}
+
+export function saveSubscriptionTrackingStore(store: SubscriptionTrackingStore): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SUBSCRIPTION_TRACKING_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // noop
+  }
+}
+
+export function getEffectiveSubscriptionTrackingStartDate(
+  sub: Pick<KvSubscription, 'id'>,
+  store: SubscriptionTrackingStore
+): string | null {
+  const subMeta = store.bySubId[sub.id];
+  if (subMeta?.trackingStartDate && subMeta.trackingStartDate.trim()) {
+    return subMeta.trackingStartDate.trim();
+  }
+  if (store.appTrackingStartDate && store.appTrackingStartDate.trim()) {
+    return store.appTrackingStartDate.trim();
+  }
+  return null;
+}
+
+export function getManualPaidCountForMonth(
+  subId: string,
+  monthKey: string,
+  store: SubscriptionTrackingStore
+): number {
+  const entry = store.bySubId[subId]?.manualPaidByMonth?.[monthKey];
+  if (!entry || !Number.isFinite(entry.paidCount)) return 0;
+  return Math.max(0, Math.round(entry.paidCount));
+}
+
+function normalizeMatchText(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+const GENERIC_SUB_CATEGORIES = new Set<string>(['Otros', 'Suscripciones', 'Membresías']);
+
+/**
+ * Cruza transacciones reales de gasto en kv_transactions con las mensualidades configuradas.
+ * Soporta coincidencias por:
+ * 1. Campo opcional subscription_id (si existe en metadata/fila)
+ * 2. Descripción exacta "Mensualidad: <nombre>" o "<nombre>" (insensible a tildes/mayúsculas)
+ * 3. Descripción que contenga el nombre de la mensualidad + misma categoría, mismo grupo o prefijo de pago
+ * 4. Categoría específica única (ej. único plan en "Plan Celular" o "Internet / TV Hogar")
+ * Independiente de que la fecha del pago difiera del día de cobro configurado.
+ */
+export function matchTransactionsToSubscriptions(
+  subscriptions: KvSubscription[],
+  transactions: KvTransaction[]
+): Map<string, KvTransaction[]> {
+  const result = new Map<string, KvTransaction[]>();
+  for (const sub of subscriptions) {
+    result.set(sub.id, []);
+  }
+  if (subscriptions.length === 0 || transactions.length === 0) {
+    return result;
+  }
+
+  // Contar cuántas mensualidades comparten categoría específica (para fallback por categoría única)
+  const subsCountByCategory = new Map<string, number>();
+  for (const sub of subscriptions) {
+    if (!sub.is_active) continue;
+    subsCountByCategory.set(sub.category, (subsCountByCategory.get(sub.category) ?? 0) + 1);
+  }
+
+  const normalizedSubs = subscriptions.map((sub) => ({
+    sub,
+    normName: normalizeMatchText(sub.name),
+    normExactDesc: normalizeMatchText(getSubscriptionPaymentDescription(sub.name)),
+    group: getSubscriptionGroup(sub.category),
+    normCategory: normalizeMatchText(sub.category),
+  }));
+
+  for (const tx of transactions) {
+    if (tx.type !== 'expense' || tx.debt_id) continue;
+
+    const txSubId = (tx as KvTransaction & { subscription_id?: string | null }).subscription_id;
+    const normDesc = normalizeMatchText(tx.description ?? '');
+    const normTxCat = normalizeMatchText(tx.category ?? '');
+    const txGroup = getSubscriptionGroup(tx.category);
+
+    let bestSubId: string | null = null;
+    let bestScore = 0;
+
+    for (const item of normalizedSubs) {
+      const { sub, normName, normExactDesc, group, normCategory } = item;
+      let score = 0;
+
+      if (txSubId && txSubId === sub.id) {
+        score = 1000;
+      } else if (normDesc && normDesc === normExactDesc) {
+        score = 900;
+      } else if (normDesc && normName.length >= 2 && normDesc === normName) {
+        score = 800 + (normTxCat === normCategory ? 50 : 0);
+      } else if (normDesc && normName.length >= 3 && normDesc.includes(normName)) {
+        if (normTxCat === normCategory) {
+          score = 700 + Math.min(99, normName.length);
+        } else if (
+          txGroup === group ||
+          normTxCat === 'hogar' ||
+          normDesc.startsWith('mensualidad:') ||
+          normDesc.startsWith('pago ') ||
+          normDesc.includes('factura') ||
+          normDesc.includes('suscripcion')
+        ) {
+          score = 550 + Math.min(99, normName.length);
+        }
+      } else if (
+        sub.is_active &&
+        !GENERIC_SUB_CATEGORIES.has(sub.category) &&
+        normTxCat === normCategory &&
+        (subsCountByCategory.get(sub.category) ?? 0) === 1
+      ) {
+        // Categoría específica única (ej. único Plan Celular o Internet / TV Hogar)
+        score = 400;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestSubId = sub.id;
+      }
+    }
+
+    if (bestSubId) {
+      const list = result.get(bestSubId);
+      if (list) list.push(tx);
+    }
+  }
+
+  for (const list of result.values()) {
+    list.sort((a, b) => {
+      const byDate = a.date.localeCompare(b.date);
+      return byDate !== 0 ? byDate : a.created_at.localeCompare(b.created_at);
+    });
+  }
+
+  return result;
+}
+
 

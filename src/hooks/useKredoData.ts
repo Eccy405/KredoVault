@@ -35,6 +35,8 @@ import {
 import {
   getBillingCycleLabel,
   getEffectiveSubscriptionAmount,
+  getEffectiveSubscriptionTrackingStartDate,
+  getManualPaidCountForMonth,
   getNextSubscriptionBillingInfo,
   getPaymentsPerMonth,
   getReferenceDateForMonth,
@@ -43,6 +45,10 @@ import {
   getSubscriptionMonthlyTotal,
   getSubscriptionPromoStatus,
   isDebtInGracePeriod,
+  matchTransactionsToSubscriptions,
+  readSubscriptionTrackingStore,
+  saveSubscriptionTrackingStore,
+  type SubscriptionTrackingStore,
 } from '../lib/subscriptions';
 import {
   SUBSCRIPTION_CATEGORIES,
@@ -149,6 +155,9 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [payingKeys, setPayingKeys] = useState<Record<string, boolean>>({});
+  const [subscriptionTracking, setSubscriptionTracking] = useState<SubscriptionTrackingStore>(() =>
+    readSubscriptionTrackingStore()
+  );
 
   const autoRegisteredRef = useRef<Set<string>>(new Set());
   const inFlightKeysRef = useRef<Set<string>>(new Set());
@@ -811,9 +820,103 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       if (!userId) return;
       await deleteKvSubscription(id);
       setSubscriptions((prev) => prev.filter((s) => s.id !== id));
+      setSubscriptionTracking((prev) => {
+        if (!(id in prev.bySubId)) return prev;
+        const nextBySubId = { ...prev.bySubId };
+        delete nextBySubId[id];
+        const nextStore = { ...prev, bySubId: nextBySubId };
+        saveSubscriptionTrackingStore(nextStore);
+        return nextStore;
+      });
     },
     [userId]
   );
+
+  const markSubscriptionPaidForMonth = useCallback(
+    (subscription: KvSubscription, monthKey: string = selectedMonth) => {
+      const expectedPayments = getPaymentsPerMonth(subscription.billing_cycle, salaryConfig);
+      setSubscriptionTracking((prev) => {
+        const prevMeta = prev.bySubId[subscription.id] ?? {};
+        const nextStore: SubscriptionTrackingStore = {
+          ...prev,
+          bySubId: {
+            ...prev.bySubId,
+            [subscription.id]: {
+              ...prevMeta,
+              manualPaidByMonth: {
+                ...(prevMeta.manualPaidByMonth ?? {}),
+                [monthKey]: {
+                  paidCount: expectedPayments,
+                  markedAt: getTodayISO(),
+                },
+              },
+            },
+          },
+        };
+        saveSubscriptionTrackingStore(nextStore);
+        return nextStore;
+      });
+    },
+    [salaryConfig, selectedMonth]
+  );
+
+  const unmarkSubscriptionPaidForMonth = useCallback(
+    (subId: string, monthKey: string = selectedMonth) => {
+      setSubscriptionTracking((prev) => {
+        const prevMeta = prev.bySubId[subId];
+        if (!prevMeta?.manualPaidByMonth?.[monthKey]) return prev;
+        const nextManual = { ...prevMeta.manualPaidByMonth };
+        delete nextManual[monthKey];
+        const nextStore: SubscriptionTrackingStore = {
+          ...prev,
+          bySubId: {
+            ...prev.bySubId,
+            [subId]: {
+              ...prevMeta,
+              manualPaidByMonth: nextManual,
+            },
+          },
+        };
+        saveSubscriptionTrackingStore(nextStore);
+        return nextStore;
+      });
+    },
+    [selectedMonth]
+  );
+
+  const setSubscriptionTrackingStartDate = useCallback(
+    (subId: string, startDate: string | null) => {
+      const cleanDate = startDate?.trim() || null;
+      setSubscriptionTracking((prev) => {
+        const prevMeta = prev.bySubId[subId] ?? {};
+        const nextStore: SubscriptionTrackingStore = {
+          ...prev,
+          bySubId: {
+            ...prev.bySubId,
+            [subId]: {
+              ...prevMeta,
+              trackingStartDate: cleanDate,
+            },
+          },
+        };
+        saveSubscriptionTrackingStore(nextStore);
+        return nextStore;
+      });
+    },
+    []
+  );
+
+  const setAppTrackingStartDate = useCallback((startDate: string | null) => {
+    const cleanDate = startDate?.trim() || null;
+    setSubscriptionTracking((prev) => {
+      const nextStore: SubscriptionTrackingStore = {
+        ...prev,
+        appTrackingStartDate: cleanDate,
+      };
+      saveSubscriptionTrackingStore(nextStore);
+      return nextStore;
+    });
+  }, []);
 
   const paySubscription = useCallback(
     async (subscription: KvSubscription) => {
@@ -993,21 +1096,26 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     const paidDebtIds = new Set<string>();
     const debtStatusById = new Map<string, DebtPeriodStatus>();
 
-    const paidCountBySubDesc = new Map<string, number>();
-    for (const tx of monthTx) {
-      if (tx.type !== 'expense') continue;
-      const key = (tx.description ?? '').trim().toLowerCase();
-      paidCountBySubDesc.set(key, (paidCountBySubDesc.get(key) ?? 0) + 1);
-    }
+    const matchedSubTxsById = matchTransactionsToSubscriptions(subscriptions, monthTx);
 
     const subscriptionStatusById = new Map<string, SubscriptionPeriodStatus>();
     const candidates: ClosestPendingPayment[] = [];
 
     for (const sub of subscriptions) {
-      const paidCount =
-        paidCountBySubDesc.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ?? 0;
+      const txPaidCount = matchedSubTxsById.get(sub.id)?.length ?? 0;
+      const manualPaidCount = getManualPaidCountForMonth(
+        sub.id,
+        selectedMonth,
+        subscriptionTracking
+      );
+      const paidCount = Math.max(txPaidCount, manualPaidCount);
       const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
       const isFullyPaid = paidCount >= expectedPayments;
+      const isManuallyMarkedPaid = manualPaidCount > txPaidCount && isFullyPaid;
+      const trackingStartDate = getEffectiveSubscriptionTrackingStartDate(
+        sub,
+        subscriptionTracking
+      );
       const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
       const monthlyEquivalent = getSubscriptionMonthlyTotal(sub, salaryConfig, monthRefDate);
       const annualEquivalent = getSubscriptionAnnualTotal(sub, salaryConfig, monthRefDate);
@@ -1016,6 +1124,10 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
 
       subscriptionStatusById.set(sub.id, {
         paidCount,
+        txPaidCount,
+        manualPaidCount,
+        isManuallyMarkedPaid,
+        trackingStartDate,
         expectedPayments,
         isFullyPaid,
         effectiveAmount,
@@ -1118,7 +1230,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       subscriptionStatusById,
       closestPendingPayment: candidates[0] ?? null,
     };
-  }, [transactions, debts, subscriptions, salaryConfig, selectedMonth]);
+  }, [transactions, debts, subscriptions, salaryConfig, selectedMonth, subscriptionTracking]);
 
   const metrics: MonthlyCashflowMetrics = useMemo(() => {
     const initialBalance = userBalances?.initial_balance ?? 0;
@@ -1142,10 +1254,24 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     const isDebtTx = (tx: KvTransaction) =>
       tx.type === 'expense' && (tx.category === 'Deudas' || tx.debt_id !== null);
 
+    const matchedSubTxIds = new Set<string>();
+    const matchedSubGroupByTxId = new Map<string, 'casa' | 'conectividad' | 'suscripciones'>();
+    const matchedBySubId = matchTransactionsToSubscriptions(subscriptions, monthTx);
+    const subById = new Map(subscriptions.map((s) => [s.id, s]));
+    for (const [subId, txList] of matchedBySubId.entries()) {
+      const sub = subById.get(subId);
+      const grp = sub ? getSubscriptionGroup(sub.category) : 'suscripciones';
+      for (const tx of txList) {
+        matchedSubTxIds.add(tx.id);
+        matchedSubGroupByTxId.set(tx.id, grp);
+      }
+    }
+
     const isSubscriptionTx = (tx: KvTransaction) =>
       tx.type === 'expense' &&
       !isDebtTx(tx) &&
-      (STRICT_SUBSCRIPTION_CATEGORY_SET.has(tx.category) ||
+      (matchedSubTxIds.has(tx.id) ||
+        STRICT_SUBSCRIPTION_CATEGORY_SET.has(tx.category) ||
         (tx.description ?? '').startsWith('Mensualidad:'));
 
     const variableExpenses = monthTx
@@ -1190,7 +1316,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
 
     const computeGroupPaid = (group: 'casa' | 'conectividad' | 'suscripciones') =>
       monthSubscriptionTxs
-        .filter((tx) => getSubscriptionGroup(tx.category) === group)
+        .filter((tx) => (matchedSubGroupByTxId.get(tx.id) ?? getSubscriptionGroup(tx.category)) === group)
         .reduce((acc, tx) => acc + tx.amount, 0);
 
     const housePaidThisMonth = computeGroupPaid('casa');
@@ -1358,6 +1484,11 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     toggleSubscriptionActive,
     removeSubscription,
     paySubscription,
+    subscriptionTracking,
+    markSubscriptionPaidForMonth,
+    unmarkSubscriptionPaidForMonth,
+    setSubscriptionTrackingStartDate,
+    setAppTrackingStartDate,
     saveSalaryConfig,
     registerSalaryPayment,
     addSavingsGoal,

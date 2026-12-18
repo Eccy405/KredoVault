@@ -3,13 +3,15 @@ import {
   Bell,
   BellOff,
   BellRing,
+  CalendarCheck2,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Home,
   Wifi,
   X,
 } from 'lucide-react';
-import { formatCOP, formatDayMonthShort, getTodayISO } from '../lib/format';
+import { formatDayMonthShort, formatMoney, getTodayISO } from '../lib/format';
 import type {
   NotificationPermissionStatus,
   SubscriptionAlertItem,
@@ -21,9 +23,13 @@ interface SubscriptionAlertsDrawerProps {
   alerts: SubscriptionAlertItem[];
   payingKeys: Record<string, boolean>;
   notificationStatus: NotificationPermissionStatus;
+  hideBalances?: boolean;
+  appTrackingStartDate?: string | null;
+  onChangeAppTrackingStartDate?: (dateISO: string | null) => void;
   onClose: () => void;
   onRequestPermission: () => Promise<NotificationPermissionStatus>;
   onQuickPay: (sub: KvSubscription) => Promise<unknown>;
+  onMarkPaidThisMonth?: (sub: KvSubscription) => void;
   onGoToModule: (group: SubscriptionGroup) => void;
 }
 
@@ -32,14 +38,19 @@ export function SubscriptionAlertsDrawer({
   alerts,
   payingKeys,
   notificationStatus,
+  hideBalances = false,
+  appTrackingStartDate = null,
+  onChangeAppTrackingStartDate,
   onClose,
   onRequestPermission,
   onQuickPay,
+  onMarkPaidThisMonth,
   onGoToModule,
 }: SubscriptionAlertsDrawerProps) {
   if (!open) return null;
 
-  const currentYear = getTodayISO().slice(0, 4);
+  const todayISO = getTodayISO();
+  const currentYear = todayISO.slice(0, 4);
 
   const renderPermissionButton = () => {
     if (notificationStatus === 'granted') {
@@ -117,9 +128,46 @@ export function SubscriptionAlertsDrawer({
         </div>
 
         {/* Permission bar */}
-        <div className="px-4 py-2.5 bg-[#0b0a12]/80 border-b border-zinc-800/80 flex items-center justify-between gap-2 flex-wrap">
-          <span className="text-[11px] text-zinc-400">Notificaciones locales:</span>
-          {renderPermissionButton()}
+        <div className="px-4 py-2.5 bg-[#0b0a12]/80 border-b border-zinc-800/80 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] text-zinc-400">Notificaciones locales:</span>
+            {renderPermissionButton()}
+          </div>
+
+          {onChangeAppTrackingStartDate && (
+            <div className="pt-2 border-t border-zinc-800/70 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 min-w-0">
+                <CalendarCheck2 className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                <span className="truncate">Inicio seguimiento app:</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  aria-label="Fecha de corte de seguimiento global"
+                  value={appTrackingStartDate ?? ''}
+                  onChange={(e) => onChangeAppTrackingStartDate(e.target.value || null)}
+                  className="vault-input min-h-[36px] rounded-lg px-2 py-1 text-[11px] text-zinc-100"
+                />
+                {!appTrackingStartDate ? (
+                  <button
+                    type="button"
+                    onClick={() => onChangeAppTrackingStartDate(todayISO)}
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/35 text-purple-200 cursor-pointer"
+                  >
+                    Hoy
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onChangeAppTrackingStartDate(null)}
+                    className="min-h-[36px] px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    Limpiar
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Alerts list */}
@@ -193,34 +241,50 @@ export function SubscriptionAlertsDrawer({
                     </div>
 
                     <p className="text-sm font-extrabold text-purple-300 tabular-nums shrink-0">
-                      {formatCOP(item.amount, false)}
+                      {formatMoney(item.amount, hideBalances, false)}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={isPaying}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void onQuickPay(item.subscription);
-                      }}
-                      className="neon-button min-h-[44px] flex-1 px-3 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-45 cursor-pointer"
-                    >
-                      {isPaying ? 'Pagando...' : 'Pagar ahora'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onGoToModule(item.group);
-                        onClose();
-                      }}
-                      className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold bg-[#12101c] border border-purple-500/30 hover:border-purple-400 text-purple-200 inline-flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
-                    >
-                      Ver módulo
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isPaying}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onQuickPay(item.subscription);
+                        }}
+                        className="neon-button min-h-[44px] flex-1 px-3 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-45 cursor-pointer"
+                      >
+                        {isPaying ? 'Pagando...' : 'Pagar ahora'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onGoToModule(item.group);
+                          onClose();
+                        }}
+                        className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold bg-[#12101c] border border-purple-500/30 hover:border-purple-400 text-purple-200 inline-flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
+                      >
+                        Ver módulo
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {onMarkPaidThisMonth && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onMarkPaidThisMonth(item.subscription);
+                        }}
+                        className="min-h-[44px] w-full px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/35 text-emerald-200 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                        Marcar como pagada este mes (sin duplicar gasto)
+                      </button>
+                    )}
                   </div>
                 </div>
               );

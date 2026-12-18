@@ -194,9 +194,13 @@ export function useSubscriptionAlerts({
 
       if (selectedMonth === currentMonthKey) {
         const monthDates = getMonthlyDueDatesForSubscription(sub, currentMonthKey, salaryConfig);
-        const passedDatesCount = monthDates.filter((d) => d < todayISO).length;
-        if (passedDatesCount > status.paidCount) {
-          const oldestUnpaidPassed = monthDates[status.paidCount] ?? monthDates[0];
+        const cutoffDate = status.trackingStartDate;
+        const eligiblePassedDates = monthDates.filter(
+          (d) => d < todayISO && (!cutoffDate || d >= cutoffDate)
+        );
+        if (eligiblePassedDates.length > status.paidCount) {
+          const oldestUnpaidPassed =
+            eligiblePassedDates[status.paidCount] ?? eligiblePassedDates[0];
           severity = 'overdue';
           severityLabel = 'Vencido / Pendiente';
           dueDateISO = oldestUnpaidPassed;
@@ -205,15 +209,19 @@ export function useSubscriptionAlerts({
       }
 
       if (!severity) {
-        if (status.daysUntil === 0) {
-          severity = 'today';
-          severityLabel = 'Vence hoy';
-        } else if (status.daysUntil === 1) {
-          severity = 'tomorrow';
-          severityLabel = 'Mañana';
-        } else if (status.daysUntil >= 2 && status.daysUntil <= upcomingWindowDays) {
-          severity = 'upcoming';
-          severityLabel = `En ${status.daysUntil} días`;
+        const cutoffDate = status.trackingStartDate;
+        const isBeforeCutoff = Boolean(cutoffDate && status.nextDateISO < cutoffDate);
+        if (!isBeforeCutoff) {
+          if (status.daysUntil === 0) {
+            severity = 'today';
+            severityLabel = 'Vence hoy';
+          } else if (status.daysUntil === 1) {
+            severity = 'tomorrow';
+            severityLabel = 'Mañana';
+          } else if (status.daysUntil >= 2 && status.daysUntil <= upcomingWindowDays) {
+            severity = 'upcoming';
+            severityLabel = `En ${status.daysUntil} días`;
+          }
         }
       }
 

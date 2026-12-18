@@ -9,6 +9,8 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Eye,
+  EyeOff,
   Home,
   PiggyBank,
   RotateCcw,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   formatCOP,
+  formatMoney,
   formatMonthLabel,
   formatShortDate,
 } from '../lib/format';
@@ -54,6 +57,8 @@ interface DashboardViewProps {
   subscriptions: KvSubscription[];
   savingsGoals: KvSavingsGoal[];
   salaryConfig: KvSalaryConfig | null;
+  hideBalances?: boolean;
+  onToggleHideBalances?: () => void;
   onNavigate: (tab: ActiveTab, options?: NavigateOptions) => void;
   onUpdateInitialBalance: (newInitialBalance: number) => Promise<unknown>;
   onQuickPayDebt: (
@@ -82,6 +87,8 @@ export function DashboardView({
   subscriptions,
   savingsGoals,
   salaryConfig,
+  hideBalances = false,
+  onToggleHideBalances,
   onNavigate,
   onUpdateInitialBalance,
   onQuickPayDebt,
@@ -286,6 +293,31 @@ export function DashboardView({
               <span className="text-xs font-semibold uppercase tracking-wider text-purple-200">
                 Saldo Actual (Disponible Hoy)
               </span>
+              {onToggleHideBalances && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleHideBalances();
+                  }}
+                  title={hideBalances ? 'Mostrar saldos' : 'Ocultar saldos'}
+                  aria-label={hideBalances ? 'Mostrar saldos' : 'Ocultar saldos'}
+                  aria-pressed={hideBalances}
+                  className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl bg-[#0b0a12]/80 border border-purple-500/30 hover:border-purple-400 text-purple-200 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer"
+                >
+                  {hideBalances ? (
+                    <>
+                      <EyeOff className="w-4 h-4 text-purple-300 shrink-0" />
+                      <span className="hidden sm:inline">Ocultos</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-4 h-4 text-purple-300 shrink-0" />
+                      <span className="hidden sm:inline">Ocultar</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
 
             <p
@@ -293,7 +325,7 @@ export function DashboardView({
                 isCurrentPositive ? 'text-white' : 'text-rose-300'
               }`}
             >
-              {formatCOP(metrics.currentBalance)}
+              {formatMoney(metrics.currentBalance, hideBalances)}
             </p>
 
             <div className="space-y-1 pt-0.5 text-xs text-zinc-400">
@@ -303,14 +335,14 @@ export function DashboardView({
                   <strong
                     className={metrics.initialBalance < 0 ? 'text-amber-300' : 'text-zinc-200'}
                   >
-                    {formatCOP(metrics.initialBalance, false)}
+                    {formatMoney(metrics.initialBalance, hideBalances, false)}
                   </strong>
                 </span>
                 <span>·</span>
                 <span>
                   Proyectado tras compromisos pendientes:{' '}
                   <strong className={isProjectedPositive ? 'text-emerald-400' : 'text-rose-300'}>
-                    {formatCOP(metrics.projectedAfterCommitments)}
+                    {formatMoney(metrics.projectedAfterCommitments, hideBalances)}
                   </strong>
                 </span>
               </div>
@@ -323,12 +355,12 @@ export function DashboardView({
                       isProjectedWithSalaryPositive ? 'text-emerald-400' : 'text-rose-300'
                     }
                   >
-                    {formatCOP(metrics.projectedAfterCommitmentsWithSalary)}
+                    {formatMoney(metrics.projectedAfterCommitmentsWithSalary, hideBalances)}
                   </strong>
                 </span>
                 {metrics.pendingSalaryThisMonth > 0 ? (
                   <span className="text-[11px] text-zinc-400 tabular-nums">
-                    (+{formatCOP(metrics.pendingSalaryThisMonth, false)} por cobrar)
+                    (+{formatMoney(metrics.pendingSalaryThisMonth, hideBalances, false)} por cobrar)
                   </span>
                 ) : salaryConfig && salaryConfig.monthly_amount > 0 ? (
                   <span className="text-[11px] text-zinc-500">
@@ -369,7 +401,7 @@ export function DashboardView({
               }}
               className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-purple-500/35 hover:border-purple-400 hover:bg-purple-600/20 text-zinc-200 transition-colors cursor-pointer tabular-nums truncate"
             >
-              Deudas: {formatCOP(metrics.fixedDebtCommitment, false)}
+              Deudas: {formatMoney(metrics.fixedDebtCommitment, hideBalances, false)}
             </button>
             {metrics.houseMonthlyTotal > 0 && (
               <button
@@ -380,7 +412,7 @@ export function DashboardView({
                 }}
                 className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600/15 border border-purple-400/40 hover:border-purple-300 hover:bg-purple-600/25 text-purple-100 transition-colors cursor-pointer tabular-nums truncate"
               >
-                Casa y Servicios: {formatCOP(metrics.houseMonthlyTotal, false)}
+                Casa y Servicios: {formatMoney(metrics.houseMonthlyTotal, hideBalances, false)}
               </button>
             )}
             {metrics.connectivityMonthlyTotal > 0 && (
@@ -392,7 +424,7 @@ export function DashboardView({
                 }}
                 className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 border border-sky-400/40 hover:border-sky-300 hover:bg-sky-500/25 text-sky-100 transition-colors cursor-pointer tabular-nums truncate"
               >
-                Telefonía/Internet: {formatCOP(metrics.connectivityMonthlyTotal, false)}
+                Telefonía/Internet: {formatMoney(metrics.connectivityMonthlyTotal, hideBalances, false)}
               </button>
             )}
             <button
@@ -403,7 +435,7 @@ export function DashboardView({
               }}
               className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/35 hover:border-fuchsia-400 hover:bg-fuchsia-600/20 text-zinc-200 transition-colors cursor-pointer tabular-nums truncate"
             >
-              Suscripciones: {formatCOP(metrics.subscriptionsMonthlyTotal, false)}
+              Suscripciones: {formatMoney(metrics.subscriptionsMonthlyTotal, hideBalances, false)}
             </button>
             {metrics.totalOwedToMe > 0 && (
               <button
@@ -414,7 +446,7 @@ export function DashboardView({
                 }}
                 className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 hover:bg-emerald-500/20 text-emerald-300 transition-colors cursor-pointer tabular-nums truncate"
               >
-                Me deben: {formatCOP(metrics.totalOwedToMe)}
+                Me deben: {formatMoney(metrics.totalOwedToMe, hideBalances)}
               </button>
             )}
           </div>
@@ -648,7 +680,7 @@ export function DashboardView({
 
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                 <span className="font-bold text-purple-300 tabular-nums">
-                  {formatCOP(closestPayment.amount)}
+                  {formatMoney(closestPayment.amount, hideBalances)}
                 </span>
                 <span className="text-amber-300 font-semibold">{closestTimingLabel}</span>
                 {canCoverClosest ? (
@@ -659,7 +691,7 @@ export function DashboardView({
                 ) : (
                   <span className="inline-flex items-center gap-1 text-rose-300 font-medium">
                     <AlertTriangle className="w-3.5 h-3.5" />
-                    Faltan {formatCOP(closestPayment.amount - metrics.currentBalance, false)} en
+                    Faltan {formatMoney(closestPayment.amount - metrics.currentBalance, hideBalances, false)} en
                     Saldo Actual
                   </span>
                 )}
@@ -705,7 +737,10 @@ export function DashboardView({
             {nextSalary ? (
               <p className="text-sm font-semibold text-white mt-0.5">
                 {nextSalary.payment.label}:{' '}
-                <span className="text-emerald-400">{formatCOP(nextSalary.payment.amount)}</span> ·{' '}
+                <span className="text-emerald-400">
+                  {formatMoney(nextSalary.payment.amount, hideBalances)}
+                </span>{' '}
+                ·{' '}
                 <span className="text-purple-300">
                   {formatShortDate(nextSalary.payment.actualDate)}
                 </span>{' '}
@@ -761,7 +796,7 @@ export function DashboardView({
                   Total Acumulado de Gastos del Mes
                 </p>
                 <p className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight tabular-nums break-words">
-                  {formatCOP(metrics.totalMonthlyExpenses)}
+                  {formatMoney(metrics.totalMonthlyExpenses, hideBalances)}
                 </p>
                 <p className="text-xs text-zinc-400">
                   Suma de gastos variables, cuotas de deudas, casa, conectividad y suscripciones
@@ -774,13 +809,13 @@ export function DashboardView({
                 <span className="text-zinc-400">
                   Pagado hasta hoy:{' '}
                   <strong className="text-emerald-400">
-                    {formatCOP(metrics.totalExpensesPaidThisMonth, false)}
+                    {formatMoney(metrics.totalExpensesPaidThisMonth, hideBalances, false)}
                   </strong>
                 </span>
                 <span className="text-zinc-400">
                   Pendiente:{' '}
                   <strong className="text-amber-300">
-                    {formatCOP(metrics.totalExpensesPendingThisMonth, false)}
+                    {formatMoney(metrics.totalExpensesPendingThisMonth, hideBalances, false)}
                   </strong>
                 </span>
               </div>
@@ -823,7 +858,7 @@ export function DashboardView({
           </div>
           <div>
             <p className="text-xl sm:text-2xl font-bold text-emerald-400 tracking-tight tabular-nums break-words">
-              {formatCOP(metrics.monthlyIncome)}
+              {formatMoney(metrics.monthlyIncome, hideBalances)}
             </p>
             <p className="text-xs text-zinc-500 mt-1">Ver movimientos de ingresos →</p>
           </div>
@@ -851,7 +886,7 @@ export function DashboardView({
           </div>
           <div>
             <p className="text-xl sm:text-2xl font-bold text-white tracking-tight tabular-nums break-words">
-              {formatCOP(metrics.variableExpenses)}
+              {formatMoney(metrics.variableExpenses, hideBalances)}
             </p>
             <p className="text-xs text-zinc-500 mt-1">Día a día y gastos registrados</p>
           </div>
@@ -875,18 +910,20 @@ export function DashboardView({
           </div>
           <div className="space-y-1.5">
             <p className="text-xl sm:text-2xl font-bold text-purple-300 tracking-tight tabular-nums break-words">
-              {formatCOP(metrics.fixedDebtCommitment)}
+              {formatMoney(metrics.fixedDebtCommitment, hideBalances)}
             </p>
             <p className="text-xs text-zinc-400">
               Pagado mes:{' '}
-              <span className="text-emerald-400">{formatCOP(metrics.paidDebtThisMonth, false)}</span>{' '}
+              <span className="text-emerald-400">
+                {formatMoney(metrics.paidDebtThisMonth, hideBalances, false)}
+              </span>{' '}
               · Pendiente mes:{' '}
               <span className="text-amber-300">
-                {formatCOP(metrics.pendingDebtThisMonth, false)}
+                {formatMoney(metrics.pendingDebtThisMonth, hideBalances, false)}
               </span>
             </p>
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg bg-purple-600/20 border border-purple-500/35 text-purple-200 tabular-nums">
-              Deuda total: {formatCOP(metrics.totalDebtRemaining)}
+              Deuda total: {formatMoney(metrics.totalDebtRemaining, hideBalances)}
             </div>
           </div>
         </div>
@@ -913,16 +950,16 @@ export function DashboardView({
           </div>
           <div>
             <p className="text-xl sm:text-2xl font-bold text-purple-200 tracking-tight tabular-nums break-words">
-              {formatCOP(metrics.houseMonthlyTotal)}
+              {formatMoney(metrics.houseMonthlyTotal, hideBalances)}
             </p>
             <p className="text-xs text-zinc-400 mt-1">
               Pagado:{' '}
               <span className="text-emerald-400">
-                {formatCOP(metrics.housePaidThisMonth, false)}
+                {formatMoney(metrics.housePaidThisMonth, hideBalances, false)}
               </span>{' '}
               · Pendiente:{' '}
               <span className="text-amber-300">
-                {formatCOP(metrics.housePendingThisMonth, false)}
+                {formatMoney(metrics.housePendingThisMonth, hideBalances, false)}
               </span>
             </p>
           </div>
@@ -950,16 +987,16 @@ export function DashboardView({
           </div>
           <div>
             <p className="text-xl sm:text-2xl font-bold text-sky-300 tracking-tight tabular-nums break-words">
-              {formatCOP(metrics.connectivityMonthlyTotal)}
+              {formatMoney(metrics.connectivityMonthlyTotal, hideBalances)}
             </p>
             <p className="text-xs text-zinc-400 mt-1">
               Pagado:{' '}
               <span className="text-emerald-400">
-                {formatCOP(metrics.connectivityPaidThisMonth, false)}
+                {formatMoney(metrics.connectivityPaidThisMonth, hideBalances, false)}
               </span>{' '}
               · Pendiente:{' '}
               <span className="text-amber-300">
-                {formatCOP(metrics.connectivityPendingThisMonth, false)}
+                {formatMoney(metrics.connectivityPendingThisMonth, hideBalances, false)}
               </span>
             </p>
           </div>
@@ -987,16 +1024,16 @@ export function DashboardView({
           </div>
           <div>
             <p className="text-xl sm:text-2xl font-bold text-fuchsia-300 tracking-tight tabular-nums break-words">
-              {formatCOP(metrics.subscriptionsMonthlyTotal)}
+              {formatMoney(metrics.subscriptionsMonthlyTotal, hideBalances)}
             </p>
             <p className="text-xs text-zinc-400 mt-1">
               Pagado:{' '}
               <span className="text-emerald-400">
-                {formatCOP(metrics.subscriptionsPaidThisMonth, false)}
+                {formatMoney(metrics.subscriptionsPaidThisMonth, hideBalances, false)}
               </span>{' '}
               · Pendiente:{' '}
               <span className="text-amber-300">
-                {formatCOP(metrics.subscriptionsPendingThisMonth, false)}
+                {formatMoney(metrics.subscriptionsPendingThisMonth, hideBalances, false)}
               </span>
             </p>
           </div>
@@ -1029,7 +1066,7 @@ export function DashboardView({
                   <Home className="w-4 h-4 text-purple-300 shrink-0" />
                   <h3 className="text-base font-semibold text-white">Casa y Servicios</h3>
                   <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-600/20 border border-purple-400/35 text-purple-200 tabular-nums">
-                    {formatCOP(metrics.houseMonthlyTotal)} / mes
+                    {formatMoney(metrics.houseMonthlyTotal, hideBalances)} / mes
                   </span>
                 </div>
                 <span className="text-xs font-medium text-purple-400 shrink-0">Administrar →</span>
@@ -1059,7 +1096,7 @@ export function DashboardView({
                           <span className="text-zinc-200 font-medium">{status.dayOfMonth}</span> (
                           {status.daysUntil === 0 ? 'hoy' : `en ${status.daysUntil}d`}) ·{' '}
                           <span className="text-purple-300 font-medium tabular-nums">
-                            {formatCOP(status.effectiveAmount)}
+                            {formatMoney(status.effectiveAmount, hideBalances)}
                             {isMulti ? ' / pago' : ''}
                           </span>
                         </p>
@@ -1071,7 +1108,7 @@ export function DashboardView({
                           >
                             <Tag className="w-2.5 h-2.5 shrink-0" />
                             Promo hasta {status.promoEndMonthLabel} · Luego{' '}
-                            {formatCOP(sub.monthly_amount, false)}
+                            {formatMoney(sub.monthly_amount, hideBalances, false)}
                           </p>
                         )}
                       </div>
@@ -1121,7 +1158,7 @@ export function DashboardView({
                   <Wifi className="w-4 h-4 text-sky-300 shrink-0" />
                   <h3 className="text-base font-semibold text-white">Telefonía e Internet</h3>
                   <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-200 tabular-nums">
-                    {formatCOP(metrics.connectivityMonthlyTotal)} / mes
+                    {formatMoney(metrics.connectivityMonthlyTotal, hideBalances)} / mes
                   </span>
                 </div>
                 <span className="text-xs font-medium text-purple-400 shrink-0">Administrar →</span>
@@ -1151,7 +1188,7 @@ export function DashboardView({
                           <span className="text-zinc-200 font-medium">{status.dayOfMonth}</span> (
                           {status.daysUntil === 0 ? 'hoy' : `en ${status.daysUntil}d`}) ·{' '}
                           <span className="text-sky-300 font-medium tabular-nums">
-                            {formatCOP(status.effectiveAmount)}
+                            {formatMoney(status.effectiveAmount, hideBalances)}
                             {isMulti ? ' / pago' : ''}
                           </span>
                         </p>
@@ -1163,7 +1200,7 @@ export function DashboardView({
                           >
                             <Tag className="w-2.5 h-2.5 shrink-0" />
                             Promo hasta {status.promoEndMonthLabel} · Luego{' '}
-                            {formatCOP(sub.monthly_amount, false)}
+                            {formatMoney(sub.monthly_amount, hideBalances, false)}
                           </p>
                         )}
                       </div>
@@ -1214,7 +1251,7 @@ export function DashboardView({
               <h3 className="text-base font-semibold text-white">Cuotas de Deudas Activas</h3>
               {metrics.totalDebtRemaining > 0 && (
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-600/20 border border-purple-500/35 text-purple-200 tabular-nums">
-                  Debes: {formatCOP(metrics.totalDebtRemaining)}
+                  Debes: {formatMoney(metrics.totalDebtRemaining, hideBalances)}
                 </span>
               )}
             </div>
@@ -1257,7 +1294,7 @@ export function DashboardView({
                           <span className="text-zinc-200 font-medium">{scheduleLabel}</span> ·{' '}
                           {expectedPayments > 1 ? 'Pago' : 'Cuota'}{' '}
                           <span className="text-purple-300 font-medium tabular-nums">
-                            {formatCOP(dueAmount)}
+                            {formatMoney(dueAmount, hideBalances)}
                           </span>
                         </p>
                       </div>
@@ -1292,7 +1329,7 @@ export function DashboardView({
                         <span className="tabular-nums">
                           Debes:{' '}
                           <strong className="text-zinc-100">
-                            {formatCOP(debt.remaining_amount)}
+                            {formatMoney(debt.remaining_amount, hideBalances)}
                           </strong>
                         </span>
                         <span className="tabular-nums">
@@ -1364,7 +1401,7 @@ export function DashboardView({
                         Día <span className="text-zinc-200 font-medium">{status.dayOfMonth}</span> (
                         {status.daysUntil === 0 ? 'hoy' : `en ${status.daysUntil}d`}) ·{' '}
                         <span className="text-fuchsia-300 font-medium tabular-nums">
-                          {formatCOP(status.effectiveAmount)}
+                          {formatMoney(status.effectiveAmount, hideBalances)}
                           {isMulti ? ' / pago' : ''}
                         </span>
                       </p>
@@ -1376,7 +1413,7 @@ export function DashboardView({
                         >
                           <Tag className="w-2.5 h-2.5 shrink-0" />
                           Promo hasta {status.promoEndMonthLabel} · Luego{' '}
-                          {formatCOP(sub.monthly_amount, false)}
+                          {formatMoney(sub.monthly_amount, hideBalances, false)}
                         </p>
                       )}
                     </div>
@@ -1450,7 +1487,7 @@ export function DashboardView({
                 <div className="flex items-center justify-between text-sm">
                   <span className="font-medium text-zinc-200">{item.category}</span>
                   <span className="text-zinc-300 font-semibold tabular-nums">
-                    {formatCOP(item.total)}{' '}
+                    {formatMoney(item.total, hideBalances)}{' '}
                     <span className="text-xs font-normal text-zinc-500">({item.percentage}%)</span>
                   </span>
                 </div>
@@ -1482,13 +1519,17 @@ export function DashboardView({
             <h3 className="text-base font-semibold text-white">Ahorros y Metas</h3>
             <p className="text-xs text-zinc-300">
               Ahorro General:{' '}
-              <strong className="text-emerald-400">{formatCOP(metrics.savingsBalance)}</strong>
+              <strong className="text-emerald-400">
+                {formatMoney(metrics.savingsBalance, hideBalances)}
+              </strong>
               {savingsGoals.length > 0 && (
                 <>
                   {' '}
                   · Metas ({savingsGoals.length}):{' '}
-                  <strong className="text-purple-300">{formatCOP(totalGoalsSaved, false)}</strong> /{' '}
-                  {formatCOP(totalGoalsTarget, false)}
+                  <strong className="text-purple-300">
+                    {formatMoney(totalGoalsSaved, hideBalances, false)}
+                  </strong>{' '}
+                  / {formatMoney(totalGoalsTarget, hideBalances, false)}
                 </>
               )}
             </p>

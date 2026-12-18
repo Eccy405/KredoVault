@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -8,6 +8,8 @@ import {
   ChevronUp,
   Clock,
   CreditCard,
+  Eye,
+  EyeOff,
   HandCoins,
   History,
   Pencil,
@@ -15,10 +17,12 @@ import {
   RotateCcw,
   Trash2,
   User,
+  X,
 } from 'lucide-react';
 import {
   formatCOP,
   formatDayMonthShort,
+  formatMoney,
   formatMonthLabel,
   formatShortDate,
   getTodayISO,
@@ -66,6 +70,8 @@ interface DebtsViewProps {
   payingKeys: Record<string, boolean>;
   selectedMonth: string;
   activeSubTab: DebtsSubTab;
+  hideBalances?: boolean;
+  onToggleHideBalances?: () => void;
   onSubTabChange: (subTab: DebtsSubTab) => void;
   onAddDebt: (input: NewKvDebtInput) => Promise<unknown>;
   onEditDebt: (
@@ -121,6 +127,8 @@ export function DebtsView({
   payingKeys,
   selectedMonth,
   activeSubTab,
+  hideBalances = false,
+  onToggleHideBalances,
   onSubTabChange,
   onAddDebt,
   onEditDebt,
@@ -168,6 +176,8 @@ export function DebtsView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expandedDebtIds, setExpandedDebtIds] = useState<Record<string, boolean>>({});
+  const savedScrollYRef = useRef<number>(0);
+  const debtNameInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modal de confirmación de pago / abono
   const [confirmDebtModal, setConfirmDebtModal] = useState<{
@@ -321,7 +331,8 @@ export function DebtsView({
     }
   };
 
-  const resetDebtForm = () => {
+  const resetDebtForm = useCallback(() => {
+    const restoreY = savedScrollYRef.current;
     setEditingDebtId(null);
     setName('');
     setCreditor('');
@@ -336,9 +347,54 @@ export function DebtsView({
     setTotalManualOverride(false);
     setPaidManualOverride(false);
     setShowDebtForm(false);
+    requestAnimationFrame(() => {
+      window.scrollTo(0, restoreY);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!showDebtForm) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const focusTimer = requestAnimationFrame(() => {
+      debtNameInputRef.current?.focus();
+    });
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        resetDebtForm();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      cancelAnimationFrame(focusTimer);
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showDebtForm, resetDebtForm]);
+
+  const openCreateDebtForm = () => {
+    savedScrollYRef.current = window.scrollY;
+    setEditingDebtId(null);
+    setName('');
+    setCreditor('');
+    setTotalAmountInput('');
+    setRemainingAmountInput('');
+    setMonthlyPaymentInput('');
+    setPaymentSchedule('fixed');
+    setSelectedDays([15]);
+    setFirstPaymentDate('');
+    setTotalInstallments('12');
+    setPaidInstallments('0');
+    setTotalManualOverride(false);
+    setPaidManualOverride(false);
+    setErrorMsg(null);
+    setShowDebtForm(true);
   };
 
   const openEditDebtForm = (debt: KvDebt) => {
+    savedScrollYRef.current = window.scrollY;
     setEditingDebtId(debt.id);
     setName(debt.name);
     setCreditor(debt.creditor);
@@ -612,25 +668,43 @@ export function DebtsView({
           </h2>
         </div>
 
-        {activeSubTab === 'debo' ? (
-          <button
-            type="button"
-            onClick={() => (showDebtForm ? resetDebtForm() : setShowDebtForm(true))}
-            className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            {showDebtForm ? 'Cerrar formulario' : 'Nueva deuda'}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setShowLoanForm((v) => !v)}
-            className="neon-button self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            {showLoanForm ? 'Cerrar formulario' : 'Nuevo préstamo'}
-          </button>
-        )}
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {onToggleHideBalances && (
+            <button
+              type="button"
+              onClick={onToggleHideBalances}
+              title={hideBalances ? 'Mostrar montos' : 'Ocultar montos'}
+              aria-label={hideBalances ? 'Mostrar montos' : 'Ocultar montos'}
+              className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl bg-[#12101c] border border-purple-500/25 hover:border-purple-400 text-zinc-300 hover:text-purple-200 inline-flex items-center justify-center transition-colors cursor-pointer"
+            >
+              {hideBalances ? (
+                <EyeOff className="w-4 h-4 text-purple-300" />
+              ) : (
+                <Eye className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
+          {activeSubTab === 'debo' ? (
+            <button
+              type="button"
+              onClick={() => (showDebtForm ? resetDebtForm() : openCreateDebtForm())}
+              className="neon-button min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Nueva deuda
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowLoanForm((v) => !v)}
+              className="neon-button min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {showLoanForm ? 'Cerrar formulario' : 'Nuevo préstamo'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Segmented Sub-tabs: Lo que debo / Me deben */}
@@ -701,13 +775,13 @@ export function DebtsView({
             <div className="vault-card rounded-2xl p-4">
               <p className="text-xs text-zinc-400 uppercase font-semibold">Saldo Total Pendiente</p>
               <p className="text-xl font-bold text-white mt-1 tabular-nums break-words">
-                {formatCOP(totalPendingDebt)}
+                {formatMoney(totalPendingDebt, hideBalances)}
               </p>
             </div>
             <div className="vault-card-glow rounded-2xl p-4">
               <p className="text-xs text-purple-200 uppercase font-semibold">Compromiso Mensual</p>
               <p className="text-xl font-bold text-purple-300 mt-1 tabular-nums break-words">
-                {formatCOP(totalMonthlyCommitment)}
+                {formatMoney(totalMonthlyCommitment, hideBalances)}
               </p>
             </div>
             <div className="vault-card rounded-2xl p-4">
@@ -718,25 +792,62 @@ export function DebtsView({
             </div>
           </div>
 
-          {/* New / Edit Debt Form */}
+          {/* New / Edit Debt Modal / Bottom-Sheet */}
           {showDebtForm && (
-            <form onSubmit={handleDebtSubmit} className="vault-card rounded-2xl p-5 space-y-4">
-              <h3 className="text-base font-semibold text-white">
-                {editingDebtId ? 'Editar Deuda o Compromiso' : 'Registrar Deuda o Compromiso'}
-              </h3>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-zinc-300">Nombre de la deuda *</label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Ej. Compra Monitor, Crédito Moto"
-                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
-                  />
+            <div
+              className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={resetDebtForm}
+            >
+              <form
+                role="dialog"
+                aria-modal="true"
+                aria-label={editingDebtId ? 'Editar Deuda o Compromiso' : 'Registrar Deuda o Compromiso'}
+                onSubmit={handleDebtSubmit}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full sm:max-w-3xl max-h-[90vh] bg-[#12101c] border-t sm:border border-purple-500/40 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+              >
+                <div className="px-4 sm:px-5 py-3.5 border-b border-purple-500/20 flex items-center justify-between gap-2 shrink-0">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-purple-400">
+                      {editingDebtId ? 'Edición rápida' : 'Deudas y Cuotas'}
+                    </p>
+                    <h3 className="text-base font-bold text-white truncate">
+                      {editingDebtId
+                        ? `Editar: ${name || 'Deuda'}`
+                        : 'Registrar Deuda o Compromiso'}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetDebtForm}
+                    aria-label="Cerrar formulario"
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
+
+                <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+                  {errorMsg && (
+                    <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-4 py-3 text-sm text-rose-300">
+                      {errorMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-zinc-300">Nombre de la deuda *</label>
+                      <input
+                        ref={debtNameInputRef}
+                        type="text"
+                        required
+                        autoFocus
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="Ej. Compra Monitor, Crédito Moto"
+                        className="vault-input w-full min-h-[44px] rounded-xl px-3.5 py-2.5"
+                      />
+                    </div>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-zinc-300">Acreedor / Entidad *</label>
@@ -1054,27 +1165,30 @@ export function DebtsView({
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={resetDebtForm}
-                  className="min-h-[44px] px-4 py-2 rounded-xl text-sm text-zinc-400 hover:text-white transition-colors cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingDebt}
-                  className="neon-button px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
-                >
-                  {submittingDebt
-                    ? 'Guardando...'
-                    : editingDebtId
-                      ? 'Guardar Cambios'
-                      : 'Guardar Deuda'}
-                </button>
-              </div>
-            </form>
+                </div>
+
+                <div className="px-4 sm:px-5 py-3.5 border-t border-purple-500/20 bg-[#0b0a12]/90 flex justify-end gap-2 shrink-0 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5">
+                  <button
+                    type="button"
+                    onClick={resetDebtForm}
+                    className="min-h-[44px] px-4 py-2 rounded-xl text-sm text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submittingDebt}
+                    className="neon-button min-h-[44px] px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    {submittingDebt
+                      ? 'Guardando...'
+                      : editingDebtId
+                        ? 'Guardar Cambios'
+                        : 'Guardar Deuda'}
+                  </button>
+                </div>
+              </form>
+            </div>
           )}
 
           {/* Debts List */}
@@ -1343,7 +1457,12 @@ export function DebtsView({
                               openEditDebtForm(debt);
                             }}
                             title="Editar deuda"
-                            className="p-2 rounded-lg text-zinc-400 hover:text-purple-300 hover:bg-purple-500/10 transition-colors cursor-pointer"
+                            aria-label={`Editar deuda ${debt.name}`}
+                            className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-all active:scale-95 cursor-pointer ${
+                              showDebtForm && editingDebtId === debt.id
+                                ? 'bg-purple-600/30 text-purple-200 ring-2 ring-purple-400/70'
+                                : 'text-zinc-400 hover:text-purple-300 hover:bg-purple-500/15 active:bg-purple-500/25'
+                            }`}
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
@@ -1354,7 +1473,7 @@ export function DebtsView({
                               void onDeleteDebt(debt.id);
                             }}
                             title="Eliminar deuda"
-                            className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -1367,34 +1486,34 @@ export function DebtsView({
                             {expectedPayments > 1 ? 'Valor por pago' : 'Cuota Mensual'}
                           </p>
                           <p className="text-sm font-bold text-purple-300 tabular-nums break-words">
-                            {formatCOP(debt.monthly_payment)}
+                            {formatMoney(debt.monthly_payment, hideBalances)}
                           </p>
                           {expectedPayments > 1 && (
                             <p className="text-[10px] text-zinc-400 mt-0.5 tabular-nums">
-                              {formatCOP(debt.monthly_payment * expectedPayments, false)} / mes
+                              {formatMoney(debt.monthly_payment * expectedPayments, hideBalances, false)} / mes
                             </p>
                           )}
                         </div>
                         <div className="min-w-0">
                           <p className="text-[11px] text-zinc-500">Saldo Pendiente</p>
                           <p className="text-sm font-bold text-white tabular-nums break-words">
-                            {formatCOP(debt.remaining_amount)}
+                            {formatMoney(debt.remaining_amount, hideBalances)}
                           </p>
                         </div>
                         <div className="min-w-0 pt-2 border-t border-zinc-800/70">
                           <p className="text-[11px] text-zinc-500">Capital Inicial</p>
                           <p className="text-xs font-semibold text-zinc-200 tabular-nums break-words">
-                            {formatCOP(interestSummary.baseCapital, false)}
+                            {formatMoney(interestSummary.baseCapital, hideBalances, false)}
                           </p>
                         </div>
                         <div className="min-w-0 pt-2 border-t border-zinc-800/70">
                           <p className="text-[11px] text-zinc-500">Monto Completo</p>
                           <p className="text-xs font-semibold text-purple-200 tabular-nums break-words">
-                            {formatCOP(interestSummary.fullAmountWithInterest, false)}
+                            {formatMoney(interestSummary.fullAmountWithInterest, hideBalances, false)}
                           </p>
                           {interestSummary.hasInterest ? (
                             <p className="text-[10px] text-amber-300/90 tabular-nums">
-                              Intereses: {formatCOP(interestSummary.totalInterest, false)}
+                              Intereses: {formatMoney(interestSummary.totalInterest, hideBalances, false)}
                             </p>
                           ) : (
                             <p className="text-[10px] text-zinc-500">Sin intereses</p>
@@ -1405,8 +1524,8 @@ export function DebtsView({
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs text-zinc-400">
                           <span>
-                            Pagado: {formatCOP(paidAmount, false)} /{' '}
-                            {formatCOP(debt.total_amount, false)}
+                            Pagado: {formatMoney(paidAmount, hideBalances, false)} /{' '}
+                            {formatMoney(debt.total_amount, hideBalances, false)}
                           </span>
                           <span className="font-semibold text-purple-300">{progress}%</span>
                         </div>
@@ -1529,7 +1648,7 @@ export function DebtsView({
                                   </p>
                                   <div className="w-full space-y-0.5 text-[10px] tabular-nums">
                                     <p className="text-zinc-300/90 truncate">
-                                      Cap. {formatCOP(tile.capitalPortion, false)}
+                                      Cap. {formatMoney(tile.capitalPortion, hideBalances, false)}
                                     </p>
                                     <p
                                       className={`truncate ${
@@ -1538,7 +1657,7 @@ export function DebtsView({
                                           : 'text-zinc-500'
                                       }`}
                                     >
-                                      Int. {formatCOP(tile.interestPortion, false)}
+                                      Int. {formatMoney(tile.interestPortion, hideBalances, false)}
                                     </p>
                                   </div>
                                 </button>
@@ -1724,7 +1843,7 @@ export function DebtsView({
             <div className="vault-card-glow rounded-2xl p-4">
               <p className="text-xs text-purple-200 uppercase font-semibold">Total por Cobrar</p>
               <p className="text-xl font-extrabold text-emerald-400 mt-1 tabular-nums break-words">
-                {formatCOP(totalToCollect)}
+                {formatMoney(totalToCollect, hideBalances)}
               </p>
             </div>
             <div className="vault-card rounded-2xl p-4">
@@ -1736,7 +1855,7 @@ export function DebtsView({
             <div className="vault-card rounded-2xl p-4">
               <p className="text-xs text-zinc-400 uppercase font-semibold">Total Recuperado</p>
               <p className="text-xl font-bold text-purple-300 mt-1 tabular-nums break-words">
-                {formatCOP(totalRecovered)}
+                {formatMoney(totalRecovered, hideBalances)}
               </p>
             </div>
           </div>
@@ -1933,13 +2052,13 @@ export function DebtsView({
                         <div>
                           <p className="text-[11px] text-zinc-500">Me deben aún</p>
                           <p className="text-sm font-bold text-emerald-400 tabular-nums">
-                            {formatCOP(loan.remaining_amount)}
+                            {formatMoney(loan.remaining_amount, hideBalances)}
                           </p>
                         </div>
                         <div>
                           <p className="text-[11px] text-zinc-500">Monto prestado</p>
                           <p className="text-sm font-bold text-white tabular-nums">
-                            {formatCOP(loan.total_amount)}
+                            {formatMoney(loan.total_amount, hideBalances)}
                           </p>
                         </div>
                       </div>
@@ -1948,8 +2067,8 @@ export function DebtsView({
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs text-zinc-400">
                           <span>
-                            Recuperado: {formatCOP(recovered, false)} /{' '}
-                            {formatCOP(loan.total_amount, false)}
+                            Recuperado: {formatMoney(recovered, hideBalances, false)} /{' '}
+                            {formatMoney(loan.total_amount, hideBalances, false)}
                           </span>
                           <span className="font-semibold text-emerald-300">{progress}%</span>
                         </div>

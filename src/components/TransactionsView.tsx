@@ -4,6 +4,8 @@ import {
   ArrowUpCircle,
   Check,
   Download,
+  Eye,
+  EyeOff,
   Filter,
   Link2,
   Pencil,
@@ -14,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   formatCOP,
+  formatMoney,
   formatShortDate,
   getTodayISO,
   parseCOPInput,
@@ -40,6 +43,8 @@ interface TransactionsViewProps {
   debts: KvDebt[];
   subscriptions: KvSubscription[];
   selectedMonth: string;
+  hideBalances?: boolean;
+  onToggleHideBalances?: () => void;
   initialFilter?: TransactionFilterOptions | null;
   onClearInitialFilter?: () => void;
   onMonthChange: (month: string) => void;
@@ -57,6 +62,8 @@ export function TransactionsView({
   debts,
   subscriptions,
   selectedMonth,
+  hideBalances = false,
+  onToggleHideBalances,
   initialFilter,
   onClearInitialFilter,
   onMonthChange,
@@ -282,15 +289,33 @@ export function TransactionsView({
           <h2 className="text-2xl font-bold text-white tracking-tight">Movimientos Rápidos</h2>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleExportExcel()}
-          disabled={filteredTransactions.length === 0 || exportingExcel}
-          className="min-h-[44px] self-start sm:self-auto px-4 py-2 rounded-xl text-sm font-semibold border border-purple-500/40 bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 transition-colors inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-        >
-          <Download className="w-4 h-4 shrink-0" />
-          {exportingExcel ? 'Generando Excel...' : 'Exportar Excel (.xlsx)'}
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {onToggleHideBalances && (
+            <button
+              type="button"
+              onClick={onToggleHideBalances}
+              title={hideBalances ? 'Mostrar montos' : 'Ocultar montos'}
+              aria-label={hideBalances ? 'Mostrar montos' : 'Ocultar montos'}
+              className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl bg-[#12101c] border border-purple-500/25 hover:border-purple-400 text-zinc-300 hover:text-purple-200 inline-flex items-center justify-center transition-colors cursor-pointer"
+            >
+              {hideBalances ? (
+                <EyeOff className="w-4 h-4 text-purple-300" />
+              ) : (
+                <Eye className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handleExportExcel()}
+            disabled={filteredTransactions.length === 0 || exportingExcel}
+            className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold border border-purple-500/40 bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 transition-colors inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <Download className="w-4 h-4 shrink-0" />
+            {exportingExcel ? 'Generando Excel...' : 'Exportar Excel (.xlsx)'}
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -541,13 +566,13 @@ export function TransactionsView({
             movimientos
           </span>
           <span className="text-emerald-400">
-            Ingresos: <strong>{formatCOP(filteredSummary.income)}</strong>
+            Ingresos: <strong className="tabular-nums">{formatMoney(filteredSummary.income, hideBalances)}</strong>
           </span>
           <span className="text-rose-400">
-            Egresos: <strong>{formatCOP(filteredSummary.expense)}</strong>
+            Egresos: <strong className="tabular-nums">{formatMoney(filteredSummary.expense, hideBalances)}</strong>
           </span>
           <span className="text-purple-300">
-            Neto: <strong>{formatCOP(filteredSummary.net)}</strong>
+            Neto: <strong className="tabular-nums">{formatMoney(filteredSummary.net, hideBalances)}</strong>
           </span>
         </div>
       </div>
@@ -623,8 +648,9 @@ export function TransactionsView({
                           isIncome ? 'text-emerald-400' : 'text-zinc-100'
                         }`}
                       >
-                        {isIncome ? '+' : '-'}
-                        {formatCOP(tx.amount)}
+                        {hideBalances
+                          ? formatMoney(tx.amount, true)
+                          : `${isIncome ? '+' : '-'}${formatCOP(tx.amount)}`}
                       </span>
                       <button
                         type="button"

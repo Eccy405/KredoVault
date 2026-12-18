@@ -1,3 +1,6 @@
+export const PRIVACY_BALANCES_STORAGE_KEY = 'eccyplan_privacy_balances';
+export const MASKED_COP = '• • • •';
+
 /**
  * Formatea un valor numérico en formato colombiano estándar:
  * Ej: 150000 -> "$ 150.000 COP"
@@ -12,6 +15,36 @@ export function formatCOP(amount: number, includeCurrency = true): string {
 
   const sign = isNegative ? '-' : '';
   return includeCurrency ? `${sign}$ ${formatted} COP` : `${sign}$ ${formatted}`;
+}
+
+/**
+ * Formatea un monto COP respetando el modo privacidad de saldos.
+ */
+export function formatMoney(
+  amount: number,
+  hideBalances = false,
+  includeCurrency = true
+): string {
+  if (hideBalances) return MASKED_COP;
+  return formatCOP(amount, includeCurrency);
+}
+
+export function readPrivacyBalancesPreference(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(PRIVACY_BALANCES_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function savePrivacyBalancesPreference(hidden: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PRIVACY_BALANCES_STORAGE_KEY, hidden ? '1' : '0');
+  } catch {
+    // noop
+  }
 }
 
 /**

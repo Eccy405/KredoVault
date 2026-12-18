@@ -7,6 +7,8 @@ import {
   CalendarSync,
   CreditCard,
   Download,
+  Eye,
+  EyeOff,
   LayoutDashboard,
   LogOut,
   Pencil,
@@ -28,7 +30,12 @@ import { useKredoData } from './hooks/useKredoData';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { useSubscriptionAlerts } from './hooks/useSubscriptionAlerts';
 import type { DebtPaymentOptions } from './lib/debtInterest';
-import { formatCOP, getCurrentMonthKey } from './lib/format';
+import {
+  formatCOP,
+  getCurrentMonthKey,
+  readPrivacyBalancesPreference,
+  savePrivacyBalancesPreference,
+} from './lib/format';
 import { buildUrlForTab, parseCurrentRoute } from './lib/routes';
 import { supabase } from './lib/supabase';
 import type {
@@ -77,8 +84,19 @@ export default function App() {
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [hideBalances, setHideBalances] = useState<boolean>(() =>
+    readPrivacyBalancesPreference()
+  );
   const toastTimerRef = useRef<number | null>(null);
   const { canInstall, promptInstall } = usePwaInstall();
+
+  const toggleHideBalances = useCallback(() => {
+    setHideBalances((prev) => {
+      const next = !prev;
+      savePrivacyBalancesPreference(next);
+      return next;
+    });
+  }, []);
 
   const showToast = useCallback((text: string, variant: ToastVariant = 'success') => {
     if (toastTimerRef.current !== null) {
@@ -284,6 +302,11 @@ export default function App() {
     toggleSubscriptionActive,
     removeSubscription,
     paySubscription,
+    subscriptionTracking,
+    markSubscriptionPaidForMonth,
+    unmarkSubscriptionPaidForMonth,
+    setSubscriptionTrackingStartDate,
+    setAppTrackingStartDate,
     saveSalaryConfig,
     registerSalaryPayment,
     addSavingsGoal,
@@ -349,6 +372,14 @@ export default function App() {
       }
     },
     [paySubscription, showToast]
+  );
+
+  const handleMarkSubPaidWithToast = useCallback(
+    (sub: KvSubscription) => {
+      markSubscriptionPaidForMonth(sub, selectedMonth);
+      showToast(`"${sub.name}" marcada como pagada este mes (sin duplicar gasto).`, 'success');
+    },
+    [markSubscriptionPaidForMonth, selectedMonth, showToast]
   );
 
   const handleSignOut = async () => {
@@ -470,20 +501,20 @@ export default function App() {
         <header className="sticky top-0 z-30 bg-[#09090b]/90 backdrop-blur-md border-b border-purple-500/15 px-3 sm:px-6 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
             {/* Mobile Brand + Compact User Badge */}
-            <div className="flex items-center gap-2 lg:hidden min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-purple-600/20 border border-purple-500/40 flex items-center justify-center shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 lg:hidden min-w-0">
+              <div className="hidden min-[400px]:flex w-8 h-8 rounded-lg bg-purple-600/20 border border-purple-500/40 items-center justify-center shrink-0">
                 <ShieldCheck className="w-4 h-4 text-purple-400" />
               </div>
               <button
                 type="button"
                 onClick={openUsernameModal}
                 title="Cambiar nombre de usuario"
-                className="min-h-[36px] flex items-center gap-1.5 px-2 py-1 rounded-xl bg-[#12101c] border border-purple-500/25 hover:border-purple-400/50 min-w-0 max-w-[130px] cursor-pointer"
+                className="min-h-[44px] min-w-[40px] flex items-center justify-center gap-1.5 px-2 py-1 rounded-xl bg-[#12101c] border border-purple-500/25 hover:border-purple-400/50 min-w-0 max-w-[126px] cursor-pointer"
               >
                 <span className="w-5 h-5 rounded-full bg-gradient-to-br from-purple-600 to-fuchsia-500 flex items-center justify-center text-[10px] font-extrabold text-white shrink-0">
                   {avatarInitial}
                 </span>
-                <span className="text-xs font-semibold text-zinc-100 truncate">
+                <span className="hidden min-[430px]:inline text-xs font-semibold text-zinc-100 truncate">
                   {displayUsername}
                 </span>
               </button>
@@ -495,16 +526,16 @@ export default function App() {
             </div>
 
             {/* Right Controls */}
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <div className="flex items-center gap-1 sm:gap-2 min-w-0">
               {canInstall && (
                 <button
                   type="button"
                   onClick={() => void promptInstall()}
                   title="Instalar EccyPlan"
-                  className="lg:hidden min-h-[44px] px-2.5 rounded-xl bg-purple-600/25 border border-purple-500/45 text-purple-200 hover:bg-purple-600/35 text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  className="lg:hidden min-h-[44px] px-2 rounded-xl bg-purple-600/25 border border-purple-500/45 text-purple-200 hover:bg-purple-600/35 text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span className="hidden min-[400px]:inline">Instalar</span>
+                  <span className="hidden min-[460px]:inline">Instalar</span>
                 </button>
               )}
 
@@ -513,15 +544,30 @@ export default function App() {
                 aria-label="Seleccionar mes"
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
-                className="vault-input rounded-xl px-2 py-1.5 w-[132px] sm:w-auto"
+                className="vault-input rounded-xl px-1.5 sm:px-2.5 py-1.5 text-xs sm:text-sm w-[104px] min-[400px]:w-[126px] sm:w-auto"
               />
+
+              <button
+                type="button"
+                onClick={toggleHideBalances}
+                title={hideBalances ? 'Mostrar saldos' : 'Ocultar saldos'}
+                aria-label={hideBalances ? 'Mostrar saldos' : 'Ocultar saldos'}
+                aria-pressed={hideBalances}
+                className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-xl border transition-colors shrink-0 cursor-pointer ${
+                  hideBalances
+                    ? 'bg-purple-600/25 border-purple-400/50 text-purple-200'
+                    : 'bg-[#12101c] border-purple-500/20 hover:border-purple-400/50 text-zinc-300 hover:text-purple-200'
+                }`}
+              >
+                {hideBalances ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
 
               <button
                 type="button"
                 onClick={() => setAlertsOpen(true)}
                 title="Avisos de mensualidades pendientes"
                 aria-label="Abrir avisos de mensualidades"
-                className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 hover:border-purple-400/50 text-zinc-300 hover:text-purple-200 transition-colors shrink-0 cursor-pointer"
+                className="relative min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 hover:border-purple-400/50 text-zinc-300 hover:text-purple-200 transition-colors shrink-0 cursor-pointer"
               >
                 <Bell className={`w-4 h-4 ${urgentAlertsCount > 0 ? 'text-amber-300' : ''}`} />
                 {totalAlertsCount > 0 && (
@@ -541,7 +587,7 @@ export default function App() {
                 type="button"
                 onClick={() => void refresh()}
                 title="Sincronizar con Supabase"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors shrink-0 cursor-pointer"
+                className="min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-purple-300 transition-colors shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-purple-400' : ''}`} />
               </button>
@@ -550,7 +596,7 @@ export default function App() {
                 type="button"
                 onClick={() => void handleSignOut()}
                 title="Cerrar sesión"
-                className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-rose-300 transition-colors shrink-0 cursor-pointer"
+                className="lg:hidden min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-xl bg-[#12101c] border border-purple-500/20 text-zinc-400 hover:text-rose-300 transition-colors shrink-0 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -577,6 +623,8 @@ export default function App() {
                 subscriptions={subscriptions}
                 savingsGoals={savingsGoals}
                 salaryConfig={salaryConfig}
+                hideBalances={hideBalances}
+                onToggleHideBalances={toggleHideBalances}
                 onNavigate={handleNavigate}
                 onUpdateInitialBalance={updateInitialBalance}
                 onQuickPayDebt={handleQuickPayDebtWithToast}
@@ -594,6 +642,8 @@ export default function App() {
                 payingKeys={payingKeys}
                 selectedMonth={selectedMonth}
                 activeSubTab={debtsSubTab}
+                hideBalances={hideBalances}
+                onToggleHideBalances={toggleHideBalances}
                 onSubTabChange={(subTab) => handleNavigate('debts', { debtsSubTab: subTab })}
                 onAddDebt={addDebt}
                 onEditDebt={editDebt}
@@ -613,6 +663,9 @@ export default function App() {
                 subscriptionStatusById={periodPaymentSummary.subscriptionStatusById}
                 payingKeys={payingKeys}
                 activeSubTab={subscriptionsSubTab}
+                hideBalances={hideBalances}
+                onToggleHideBalances={toggleHideBalances}
+                trackingMetaBySubId={subscriptionTracking.bySubId}
                 notificationStatus={notificationStatus}
                 onRequestNotificationPermission={requestNotificationPermission}
                 onSubTabChange={(subTab) =>
@@ -622,6 +675,9 @@ export default function App() {
                 onEditSubscription={editSubscription}
                 onToggleActive={toggleSubscriptionActive}
                 onPaySubscription={handleQuickPaySubWithToast}
+                onMarkPaidThisMonth={handleMarkSubPaidWithToast}
+                onUnmarkPaidThisMonth={(subId) => unmarkSubscriptionPaidForMonth(subId, selectedMonth)}
+                onSetTrackingStartDate={setSubscriptionTrackingStartDate}
                 onDeleteSubscription={removeSubscription}
               />
             )}
@@ -641,6 +697,8 @@ export default function App() {
                 debts={debts}
                 subscriptions={subscriptions}
                 selectedMonth={selectedMonth}
+                hideBalances={hideBalances}
+                onToggleHideBalances={toggleHideBalances}
                 initialFilter={txFilter}
                 onClearInitialFilter={() => {
                   setTxFilter(null);
@@ -775,9 +833,13 @@ export default function App() {
         alerts={subscriptionAlerts}
         payingKeys={payingKeys}
         notificationStatus={notificationStatus}
+        hideBalances={hideBalances}
+        appTrackingStartDate={subscriptionTracking.appTrackingStartDate ?? null}
+        onChangeAppTrackingStartDate={setAppTrackingStartDate}
         onClose={() => setAlertsOpen(false)}
         onRequestPermission={requestNotificationPermission}
         onQuickPay={handleQuickPaySubWithToast}
+        onMarkPaidThisMonth={handleMarkSubPaidWithToast}
         onGoToModule={(group) => handleNavigate('subscriptions', { subscriptionsSubTab: group })}
       />
     </div>

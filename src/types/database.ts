@@ -295,6 +295,10 @@ export type ActiveTab =
 
 export interface SubscriptionPeriodStatus {
   paidCount: number;
+  txPaidCount: number;
+  manualPaidCount: number;
+  isManuallyMarkedPaid: boolean;
+  trackingStartDate: string | null;
   expectedPayments: number;
   isFullyPaid: boolean;
   effectiveAmount: number;
