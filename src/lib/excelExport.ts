@@ -1,4 +1,4 @@
-import { formatMonthLabel } from './format';
+import { formatCOP, formatMonthLabel } from './format';
 import type { KvTransaction } from '../types/database';
 
 function formatDDMMYYYY(isoDate: string): string {
@@ -40,16 +40,75 @@ export async function exportTransactionsToExcelXLSX(
 
   const sheet = workbook.addWorksheet('Movimientos', {
     views: [{ state: 'frozen', ySplit: 7 }],
-    properties: { defaultRowHeight: 20 },
+    properties: { defaultRowHeight: 22 },
+    pageSetup: {
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      horizontalCentered: true,
+      margins: {
+        left: 0.4,
+        right: 0.4,
+        top: 0.5,
+        bottom: 0.5,
+        header: 0.25,
+        footer: 0.25,
+      },
+    },
   });
 
-  // 5 columnas limpias bien dimensionadas (sin ### ni texto truncado)
+  // Calcular totales en memoria (para caché de fórmulas y cálculo de anchos)
+  let totalIncome = 0;
+  let totalExpenses = 0;
+  for (const tx of transactions) {
+    const rounded = Math.round(tx.amount);
+    if (tx.type === 'income') totalIncome += rounded;
+    else totalExpenses += rounded;
+  }
+  const netBalance = totalIncome - totalExpenses;
+
+  // --- Autoajuste dinámico de ancho de columnas (A–E) con margen para autofiltro (▼) ---
+  const headers = ['Fecha', 'Tipo', 'Categoría', 'Descripción', 'Monto (COP)'];
+  let maxDateLen = headers[0].length;
+  let maxTypeLen = headers[1].length;
+  let maxCategoryLen = headers[2].length;
+  let maxDescLen = Math.max(headers[3].length, 'TOTAL NETO DEL PERIODO'.length);
+  let maxAmountLen = Math.max(
+    headers[4].length,
+    formatCOP(netBalance, false).length + 2
+  );
+
+  for (const tx of transactions) {
+    const isIncome = tx.type === 'income';
+    const signedAmount = isIncome ? Math.round(tx.amount) : -Math.round(tx.amount);
+    const dateStr = formatDDMMYYYY(tx.date);
+    const typeStr = isIncome ? 'Ingreso' : 'Egreso';
+    const catStr = tx.category;
+    const descStr = tx.description || tx.category;
+    const amtStr = formatCOP(signedAmount, false);
+
+    if (dateStr.length > maxDateLen) maxDateLen = dateStr.length;
+    if (typeStr.length > maxTypeLen) maxTypeLen = typeStr.length;
+    if (catStr.length > maxCategoryLen) maxCategoryLen = catStr.length;
+    if (descStr.length > maxDescLen) maxDescLen = descStr.length;
+    if (amtStr.length > maxAmountLen) maxAmountLen = amtStr.length;
+  }
+
+  const colWidths = {
+    date: Math.min(20, Math.max(15, maxDateLen + 5)),
+    type: Math.min(18, Math.max(13, maxTypeLen + 5)),
+    category: Math.min(34, Math.max(20, maxCategoryLen + 5)),
+    description: Math.min(58, Math.max(38, maxDescLen + 4)),
+    amount: Math.min(28, Math.max(20, maxAmountLen + 5)),
+  };
+
   sheet.columns = [
-    { key: 'date', width: 14 },
-    { key: 'type', width: 12 },
-    { key: 'category', width: 22 },
-    { key: 'description', width: 44 },
-    { key: 'amount', width: 20 },
+    { key: 'date', width: colWidths.date },
+    { key: 'type', width: colWidths.type },
+    { key: 'category', width: colWidths.category },
+    { key: 'description', width: colWidths.description },
+    { key: 'amount', width: colWidths.amount },
   ];
 
   // --- Fila 1: Título superior (A1:E1) ---
@@ -92,16 +151,6 @@ export async function exportTransactionsToExcelXLSX(
 
   // --- Fila 3: Respiro ---
   sheet.getRow(3).height = 10;
-
-  // Calcular resultados en memoria para cachear el valor de las fórmulas (visores móviles / QuickLook)
-  let totalIncome = 0;
-  let totalExpenses = 0;
-  for (const tx of transactions) {
-    const rounded = Math.round(tx.amount);
-    if (tx.type === 'income') totalIncome += rounded;
-    else totalExpenses += rounded;
-  }
-  const netBalance = totalIncome - totalExpenses;
 
   const firstDataRow = 8;
   const lastDataRow = firstDataRow + transactions.length - 1;
@@ -189,8 +238,8 @@ export async function exportTransactionsToExcelXLSX(
 
   // --- Fila 7: Encabezados de Tabla ---
   const headerRow = sheet.getRow(7);
-  headerRow.values = ['Fecha', 'Tipo', 'Categoría', 'Descripción', 'Monto (COP)'];
-  headerRow.height = 24;
+  headerRow.values = headers;
+  headerRow.height = 28;
   headerRow.eachCell((cell, colNumber) => {
     cell.fill = {
       type: 'pattern',
@@ -205,7 +254,8 @@ export async function exportTransactionsToExcelXLSX(
     };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: colNumber === 5 ? 'right' : colNumber <= 2 ? 'center' : 'left',
+      horizontal: colNumber === 5 ? 'center' : colNumber <= 2 ? 'center' : 'left',
+      indent: colNumber === 3 || colNumber === 4 ? 1 : 0,
     };
     cell.border = {
       top: { style: 'thin', color: { argb: 'FF5B21B6' } },
@@ -261,24 +311,34 @@ export async function exportTransactionsToExcelXLSX(
 
       if (colNumber === 1 || colNumber === 2) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      } else if (colNumber === 3) {
+        cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
       } else if (colNumber === 4) {
-        cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true, indent: 1 };
       } else if (colNumber === 5) {
-        cell.alignment = { vertical: 'middle', horizontal: 'right' };
+        cell.alignment = { vertical: 'middle', horizontal: 'right', indent: 1 };
         cell.numFmt = '$ #,##0;-$ #,##0';
       } else {
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
       }
     });
 
-    const descLen = (tx.description || tx.category).length;
-    row.height = descLen > 45 ? 32 : 21;
+    // Altura dinámica según longitud real y saltos de línea de la descripción
+    const descText = tx.description || tx.category;
+    const effectiveCharsPerLine = Math.max(28, Math.floor(colWidths.description - 6));
+    const estimatedLines = descText
+      .split(/\r?\n/)
+      .reduce(
+        (acc, line) => acc + Math.max(1, Math.ceil(line.length / effectiveCharsPerLine)),
+        0
+      );
+    row.height = estimatedLines > 1 ? Math.round(18 * estimatedLines + 8) : 22;
   });
 
   // --- Fila Final: TOTAL ---
   const totalRowNumber = lastDataRow + 1;
   const totalRow = sheet.getRow(totalRowNumber);
-  totalRow.height = 25;
+  totalRow.height = 28;
   totalRow.values = [
     '',
     '',
