@@ -257,6 +257,8 @@ export interface MonthlyCashflowMetrics {
   totalAllTimeExpenses: number;
   currentBalance: number; // initial_balance + totalAllTimeIncome - totalAllTimeExpenses
   projectedAfterCommitments: number; // currentBalance - pendingDebtThisMonth - pendingSubscriptionsThisMonth
+  pendingSalaryThisMonth: number; // Salarios netos programados aún no registrados en el mes seleccionado
+  projectedAfterCommitmentsWithSalary: number; // projectedAfterCommitments + pendingSalaryThisMonth
   monthlyIncome: number;
   variableExpenses: number;
   fixedDebtCommitment: number;

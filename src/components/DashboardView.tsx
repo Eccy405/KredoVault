@@ -11,6 +11,7 @@ import {
   CreditCard,
   Home,
   PiggyBank,
+  RotateCcw,
   SlidersHorizontal,
   Tag,
   TrendingUp,
@@ -21,7 +22,6 @@ import {
   formatCOP,
   formatMonthLabel,
   formatShortDate,
-  parseCOPInput,
 } from '../lib/format';
 import { computeDebtProgress } from '../lib/debts';
 import type { DebtPaymentOptions } from '../lib/debtInterest';
@@ -145,18 +145,22 @@ export function DashboardView({
 
   const isCurrentPositive = metrics.currentBalance >= 0;
   const isProjectedPositive = metrics.projectedAfterCommitments >= 0;
+  const isProjectedWithSalaryPositive = metrics.projectedAfterCommitmentsWithSalary >= 0;
 
   const interactiveCardClass =
     'cursor-pointer transition-colors hover:border-purple-500/60 focus:outline-none focus:ring-2 focus:ring-purple-500/50';
 
   const historyNet = metrics.totalAllTimeIncome - metrics.totalAllTimeExpenses;
 
-  const parseSignedCOP = (raw: string): number => {
+  const parseSignedCOPStrict = (raw: string): number | null => {
     const cleaned = raw.trim();
-    if (!cleaned) return 0;
+    if (!cleaned || !/\d/.test(cleaned)) return null;
     const isNeg = cleaned.startsWith('-');
-    const numeric = parseCOPInput(cleaned);
-    return isNeg ? -numeric : numeric;
+    const digitsOnly = cleaned.replace(/[^\d]/g, '');
+    if (!digitsOnly) return null;
+    const numeric = Number.parseInt(digitsOnly, 10);
+    if (!Number.isFinite(numeric)) return null;
+    return isNeg && numeric !== 0 ? -numeric : numeric;
   };
 
   const openBalanceEditor = () => {
@@ -174,19 +178,29 @@ export function DashboardView({
     }
   };
 
-  const parsedBalanceInput = parseSignedCOP(initialBalanceInput);
-  const previewInitialBalance =
-    balanceEditMode === 'exact_current'
+  const handleResetBaseToZero = () => {
+    setBalanceEditMode('edit_base');
+    setInitialBalanceInput('0');
+  };
+
+  const parsedBalanceInput = parseSignedCOPStrict(initialBalanceInput);
+  const isBalanceInputValid =
+    parsedBalanceInput !== null && Number.isFinite(parsedBalanceInput);
+  const previewInitialBalance = isBalanceInputValid
+    ? balanceEditMode === 'exact_current'
       ? parsedBalanceInput - historyNet
-      : parsedBalanceInput;
-  const previewResultingCurrent =
-    balanceEditMode === 'exact_current'
+      : parsedBalanceInput
+    : metrics.initialBalance;
+  const previewResultingCurrent = isBalanceInputValid
+    ? balanceEditMode === 'exact_current'
       ? parsedBalanceInput
-      : parsedBalanceInput + historyNet;
+      : parsedBalanceInput + historyNet
+    : metrics.currentBalance;
   const previewDelta = previewResultingCurrent - metrics.currentBalance;
 
   const handleSaveInitialBalance = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isBalanceInputValid || !Number.isFinite(previewInitialBalance)) return;
     setSavingBalance(true);
     try {
       await onUpdateInitialBalance(previewInitialBalance);
@@ -282,18 +296,55 @@ export function DashboardView({
               {formatCOP(metrics.currentBalance)}
             </p>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400 pt-0.5">
-              <span>
-                Saldo base:{' '}
-                <strong className="text-zinc-200">{formatCOP(metrics.initialBalance, false)}</strong>
-              </span>
-              <span>·</span>
-              <span>
-                Proyectado tras compromisos pendientes:{' '}
-                <strong className={isProjectedPositive ? 'text-emerald-400' : 'text-rose-300'}>
-                  {formatCOP(metrics.projectedAfterCommitments)}
-                </strong>
-              </span>
+            <div className="space-y-1 pt-0.5 text-xs text-zinc-400">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  Saldo base:{' '}
+                  <strong
+                    className={metrics.initialBalance < 0 ? 'text-amber-300' : 'text-zinc-200'}
+                  >
+                    {formatCOP(metrics.initialBalance, false)}
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Proyectado tras compromisos pendientes:{' '}
+                  <strong className={isProjectedPositive ? 'text-emerald-400' : 'text-rose-300'}>
+                    {formatCOP(metrics.projectedAfterCommitments)}
+                  </strong>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  Con próximo salario del mes:{' '}
+                  <strong
+                    className={
+                      isProjectedWithSalaryPositive ? 'text-emerald-400' : 'text-rose-300'
+                    }
+                  >
+                    {formatCOP(metrics.projectedAfterCommitmentsWithSalary)}
+                  </strong>
+                </span>
+                {metrics.pendingSalaryThisMonth > 0 ? (
+                  <span className="text-[11px] text-zinc-400 tabular-nums">
+                    (+{formatCOP(metrics.pendingSalaryThisMonth, false)} por cobrar)
+                  </span>
+                ) : salaryConfig && salaryConfig.monthly_amount > 0 ? (
+                  <span className="text-[11px] text-zinc-500">
+                    (salario del mes ya registrado)
+                  </span>
+                ) : null}
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                    isProjectedWithSalaryPositive
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                  }`}
+                >
+                  {isProjectedWithSalaryPositive ? 'Cierre positivo' : 'Déficit real'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -417,22 +468,41 @@ export function DashboardView({
               </button>
             </div>
 
-            {/* Campo numérico */}
+            {/* Campo numérico + botón rápido Resetear a $ 0 */}
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">
+              <label className="text-xs font-medium text-zinc-300 block">
                 {balanceEditMode === 'exact_current'
                   ? '¿Cuánto dinero real tienes disponible hoy? (COP)'
                   : 'Saldo base / inicial (COP · admite negativos)'}
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                autoFocus
-                value={initialBalanceInput}
-                onChange={(e) => setInitialBalanceInput(e.target.value)}
-                placeholder="Ej. 450000"
-                className="vault-input w-full min-h-[44px] rounded-xl px-3.5 py-2.5"
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoFocus
+                  value={initialBalanceInput}
+                  onChange={(e) => setInitialBalanceInput(e.target.value)}
+                  placeholder="Ej. 450000"
+                  aria-invalid={!isBalanceInputValid}
+                  className={`vault-input flex-1 min-h-[44px] rounded-xl px-3.5 py-2.5 ${
+                    !isBalanceInputValid ? 'border-rose-500/70 focus:border-rose-400' : ''
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={handleResetBaseToZero}
+                  title="Limpia el saldo base (initial_balance) a $ 0"
+                  className="min-h-[44px] shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-purple-600/20 hover:bg-purple-600/35 border border-purple-400/45 text-purple-100 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>Resetear a $ 0</span>
+                </button>
+              </div>
+              {!isBalanceInputValid && (
+                <p className="text-[11px] text-rose-300">
+                  Ingresa un valor numérico válido (no vacío) para poder guardar.
+                </p>
+              )}
             </div>
 
             {/* Vista previa en vivo de los 3 componentes + resultado */}
@@ -444,7 +514,11 @@ export function DashboardView({
               <div className="space-y-1.5 tabular-nums">
                 <div className="flex items-center justify-between gap-2 text-zinc-300">
                   <span>Saldo base (initial_balance):</span>
-                  <strong className="text-white">{formatCOP(previewInitialBalance)}</strong>
+                  <strong
+                    className={previewInitialBalance < 0 ? 'text-amber-300' : 'text-white'}
+                  >
+                    {formatCOP(previewInitialBalance)}
+                  </strong>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-zinc-400">
                   <span>+ Total ingresos del historial:</span>
@@ -460,32 +534,53 @@ export function DashboardView({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-zinc-800 flex items-center justify-between gap-2 flex-wrap">
-                <div>
-                  <p className="text-[11px] text-zinc-400">Saldo Actual resultante:</p>
-                  <p
-                    className={`text-lg sm:text-xl font-extrabold tabular-nums ${
-                      previewResultingCurrent >= 0 ? 'text-white' : 'text-rose-300'
+              <div className="pt-2 border-t border-zinc-800 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <p className="text-[11px] text-zinc-400">Saldo Actual resultante:</p>
+                    <p
+                      className={`text-lg sm:text-xl font-extrabold tabular-nums ${
+                        previewResultingCurrent >= 0 ? 'text-white' : 'text-rose-300'
+                      }`}
+                    >
+                      {formatCOP(previewResultingCurrent)}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border tabular-nums ${
+                      !isBalanceInputValid
+                        ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                        : previewDelta > 0
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          : previewDelta < 0
+                            ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-400'
                     }`}
                   >
-                    {formatCOP(previewResultingCurrent)}
-                  </p>
+                    {!isBalanceInputValid
+                      ? 'Valor inválido'
+                      : previewDelta > 0
+                        ? `Subirá +${formatCOP(previewDelta, false)}`
+                        : previewDelta < 0
+                          ? `Bajará ${formatCOP(previewDelta, false)}`
+                          : 'Sin cambio'}
+                  </span>
                 </div>
-                <span
-                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border tabular-nums ${
-                    previewDelta > 0
-                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                      : previewDelta < 0
-                        ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
-                        : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                  }`}
-                >
-                  {previewDelta > 0
-                    ? `Subirá +${formatCOP(previewDelta, false)}`
-                    : previewDelta < 0
-                      ? `Bajará ${formatCOP(previewDelta, false)}`
-                      : 'Sin cambio'}
-                </span>
+
+                <div className="rounded-lg bg-[#09090b]/80 border border-zinc-800/90 px-3 py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] tabular-nums">
+                  <span className="text-zinc-400">Delta Saldo Actual:</span>
+                  <span className="font-semibold text-zinc-200 inline-flex items-center gap-1.5 flex-wrap">
+                    <span className={isCurrentPositive ? 'text-zinc-300' : 'text-rose-300'}>
+                      {formatCOP(metrics.currentBalance)}
+                    </span>
+                    <span className="text-purple-400">→</span>
+                    <span
+                      className={previewResultingCurrent >= 0 ? 'text-white' : 'text-rose-300'}
+                    >
+                      {formatCOP(previewResultingCurrent)}
+                    </span>
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -499,8 +594,8 @@ export function DashboardView({
               </button>
               <button
                 type="submit"
-                disabled={savingBalance}
-                className="neon-button min-h-[44px] px-5 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                disabled={savingBalance || !isBalanceInputValid}
+                className="neon-button min-h-[44px] px-5 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 {savingBalance ? 'Guardando...' : 'Guardar saldo'}
               </button>

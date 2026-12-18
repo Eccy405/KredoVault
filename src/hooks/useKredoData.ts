@@ -257,7 +257,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
 
   const updateInitialBalance = useCallback(
     async (nextInitialBalance: number) => {
-      if (!userId) return;
+      if (!userId || !Number.isFinite(nextInitialBalance)) return;
       const saved = await upsertKvUserBalances({
         initial_balance: Math.round(nextInitialBalance),
         savings_balance: userBalances?.savings_balance ?? 0,
@@ -1233,6 +1233,41 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       connectivityPendingThisMonth -
       subscriptionsPendingThisMonth;
 
+    // Salarios netos aún no registrados en el mes seleccionado (respeta deducciones y auxilio de transporte)
+    let pendingSalaryThisMonth = 0;
+    if (salaryConfig && salaryConfig.monthly_amount > 0) {
+      const scheduledMonthSalaries = calculateMonthlySalaryPayments(selectedMonth, salaryConfig);
+      if (scheduledMonthSalaries.length > 0) {
+        const registeredSalaryDescriptions = new Set(
+          transactions
+            .filter((tx) => tx.type === 'income' && tx.category === 'Salario')
+            .map((tx) => (tx.description ?? '').trim().toLowerCase())
+        );
+
+        const scheduledDescSet = new Set(
+          scheduledMonthSalaries.map((p) => p.description.trim().toLowerCase())
+        );
+
+        const unmatchedScheduledTotal = scheduledMonthSalaries
+          .filter((p) => !registeredSalaryDescriptions.has(p.description.trim().toLowerCase()))
+          .reduce((acc, p) => acc + p.amount, 0);
+
+        const manualSalaryIncomeInMonth = monthTx
+          .filter(
+            (tx) =>
+              tx.type === 'income' &&
+              tx.category === 'Salario' &&
+              !scheduledDescSet.has((tx.description ?? '').trim().toLowerCase())
+          )
+          .reduce((acc, tx) => acc + tx.amount, 0);
+
+        pendingSalaryThisMonth = Math.max(0, unmatchedScheduledTotal - manualSalaryIncomeInMonth);
+      }
+    }
+
+    const projectedAfterCommitmentsWithSalary =
+      projectedAfterCommitments + pendingSalaryThisMonth;
+
     const totalsByCategory = new Map<string, number>();
     const allMonthExpenses = monthTx.filter((tx) => tx.type === 'expense');
     const totalExpenses = allMonthExpenses.reduce((acc, tx) => acc + tx.amount, 0);
@@ -1257,6 +1292,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       totalAllTimeExpenses,
       currentBalance,
       projectedAfterCommitments,
+      pendingSalaryThisMonth,
+      projectedAfterCommitmentsWithSalary,
       monthlyIncome,
       variableExpenses,
       fixedDebtCommitment,
@@ -1283,6 +1320,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     debts,
     loansGiven,
     subscriptions,
+    salaryConfig,
     userBalances,
     periodPaymentSummary,
     selectedMonth,

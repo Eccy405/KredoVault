@@ -85,6 +85,7 @@ KredoVault/
 - **Saldo Proyectado tras compromisos del mes:**
   ```text
   Saldo Proyectado = Saldo Actual - Cuotas de Deudas pendientes del mes - Mensualidades Activas pendientes del mes
+  Con próximo salario del mes = Saldo Proyectado + Salarios netos aún no registrados en el mes
   ```
 
 ### B. Bloque Prioritario: «Próximo Pago Más Cercano»
@@ -216,3 +217,7 @@ KredoVault/
 - **[v1.32 — Modal «Ajustar saldo base» con Dos Modos Explícitos y Vista Previa en Vivo (`DashboardView.tsx`)]**
   - Rediseñado el editor de saldo en `DashboardView.tsx` con dos modos claros: **«Fijar Saldo Actual exacto hoy»** (calcula automáticamente `initial_balance = saldoDeseado - (ingresos - gastos)` sin crear movimientos falsos en `kv_transactions`) y **«Editar saldo base (`initial_balance`)»** (modifica solo el colchón inicial).
   - Agregada vista previa en vivo antes de guardar con el desglose de los 3 componentes (`Saldo base`, `+ Total ingresos del historial`, `− Total gastos del historial`), el **Saldo Actual resultante** en grande y el indicador de variación (`Subirá` / `Bajará`), manteniendo `savings_balance` (Fondo de Ahorros General) completamente separado.
+- **[v1.33 — Botón «Resetear a $ 0», Validación Estricta de Saldo Base y Proyección «Con próximo salario del mes» (`DashboardView.tsx` y `useKredoData.ts`)]**
+  - En el editor **«Ajustar saldo base»** (`DashboardView.tsx`): agregado botón rápido **«Resetear a $ 0»** que cambia a modo `edit_base` con valor `0` para limpiar offsets negativos accidentales (como `-$ 24.824`), validación estricta (`parseSignedCOPStrict` + guarda `Number.isFinite` en `updateInitialBalance`) que impide guardar valores vacíos o `NaN`, y visualización permanente del delta exacto (`Saldo Actual antes → Saldo Actual después`).
+  - En `useKredoData.ts` y `src/types/database.ts`: expuestos `pendingSalaryThisMonth` (salarios netos programados en el mes aún no registrados en `kv_transactions`, evitando doble conteo ante registros manuales) y `projectedAfterCommitmentsWithSalary` (`projectedAfterCommitments + pendingSalaryThisMonth`).
+  - En la línea de proyección del Hero en `DashboardView.tsx`: conservado **«Proyectado tras compromisos pendientes»** y agregada debajo la lectura **«Con próximo salario del mes»** con monto por cobrar e indicador visual **«Cierre positivo»** / **«Déficit real»**, sin modificar tablas `kv_*` ni esquema SQL.
