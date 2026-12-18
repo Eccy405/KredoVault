@@ -18,7 +18,11 @@ import {
   upsertKvSalaryConfig,
   upsertKvUserBalances,
 } from '../lib/storage';
-import { getCurrentMonthKey, getDaysUntilBillingDay, getTodayISO } from '../lib/format';
+import { getCurrentMonthKey, getTodayISO } from '../lib/format';
+import {
+  getDebtPaymentsPerMonth,
+  getNextDebtPaymentInfo,
+} from '../lib/debts';
 import {
   calculateMonthlySalaryPayments,
   type ScheduledSalaryPayment,
@@ -38,6 +42,7 @@ import {
 import {
   SUBSCRIPTION_CATEGORIES,
   type ClosestPendingPayment,
+  type DebtPeriodStatus,
   type KvDebt,
   type KvLoanGiven,
   type KvSalaryConfig,
@@ -282,6 +287,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
           | 'total_installments'
           | 'paid_installments'
           | 'due_day'
+          | 'payment_schedule'
+          | 'payment_days'
           | 'status'
           | 'first_payment_date'
         >
@@ -703,9 +710,19 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     const monthRefDate = getReferenceDateForMonth(selectedMonth);
     const monthTx = transactions.filter((tx) => tx.date.startsWith(selectedMonth));
 
-    const paidDebtIds = new Set(
-      monthTx.filter((tx) => tx.debt_id).map((tx) => tx.debt_id as string)
-    );
+    const paidCountByDebtId = new Map<string, number>();
+    const paidAmountByDebtId = new Map<string, number>();
+    for (const tx of monthTx) {
+      if (!tx.debt_id) continue;
+      paidCountByDebtId.set(tx.debt_id, (paidCountByDebtId.get(tx.debt_id) ?? 0) + 1);
+      paidAmountByDebtId.set(
+        tx.debt_id,
+        (paidAmountByDebtId.get(tx.debt_id) ?? 0) + tx.amount
+      );
+    }
+
+    const paidDebtIds = new Set<string>();
+    const debtStatusById = new Map<string, DebtPeriodStatus>();
 
     const paidCountBySubDesc = new Map<string, number>();
     for (const tx of monthTx) {
@@ -762,21 +779,59 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     }
 
     for (const debt of debts) {
+      const inGrace = isDebtInGracePeriod(debt, selectedMonth);
+      const paidCount = paidCountByDebtId.get(debt.id) ?? 0;
+      const paidAmountThisMonth = paidAmountByDebtId.get(debt.id) ?? 0;
+      const expectedPayments = getDebtPaymentsPerMonth(
+        debt.payment_schedule,
+        debt.payment_days,
+        salaryConfig
+      );
+      const isFullyPaid = paidCount >= expectedPayments;
+      if (isFullyPaid) {
+        paidDebtIds.add(debt.id);
+      }
+
+      const perPaymentAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
+      const remainingPaymentsCount = Math.max(0, expectedPayments - paidCount);
+      const remainingPlannedAmount =
+        debt.status !== 'active' || debt.remaining_amount <= 0 || inGrace || isFullyPaid
+          ? 0
+          : Math.min(debt.remaining_amount, debt.monthly_payment * remainingPaymentsCount);
+      const monthlyPlannedAmount = paidAmountThisMonth + remainingPlannedAmount;
+
+      const nextInfo = getNextDebtPaymentInfo(debt, salaryConfig);
+
+      debtStatusById.set(debt.id, {
+        paidCount,
+        expectedPayments,
+        isFullyPaid,
+        perPaymentAmount,
+        monthlyPlannedAmount,
+        remainingPlannedAmount,
+        daysUntil: nextInfo.daysUntil,
+        dayOfMonth: nextInfo.dayOfMonth,
+        nextDateISO: nextInfo.nextDateISO,
+        scheduleLabel: nextInfo.scheduleLabel,
+        isInGracePeriod: inGrace,
+      });
+
       if (debt.status !== 'active' || debt.remaining_amount <= 0) continue;
-      if (isDebtInGracePeriod(debt, selectedMonth)) continue;
-      if (paidDebtIds.has(debt.id)) continue;
-      const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
-      if (dueAmount <= 0) continue;
+      if (inGrace || isFullyPaid) continue;
+      if (perPaymentAmount <= 0) continue;
 
       candidates.push({
         itemKey: `debt:${debt.id}`,
         kind: 'debt',
         id: debt.id,
         name: debt.name,
-        subtitle: debt.creditor,
-        amount: dueAmount,
-        dayOfMonth: debt.due_day,
-        daysUntil: getDaysUntilBillingDay(debt.due_day),
+        subtitle:
+          expectedPayments > 1
+            ? `${debt.creditor} · ${nextInfo.scheduleLabel}`
+            : debt.creditor,
+        amount: perPaymentAmount,
+        dayOfMonth: nextInfo.dayOfMonth,
+        daysUntil: nextInfo.daysUntil,
         debt,
       });
     }
@@ -790,6 +845,7 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       monthKey: selectedMonth,
       monthRefDate,
       paidDebtIds,
+      debtStatusById,
       subscriptionStatusById,
       closestPendingPayment: candidates[0] ?? null,
     };
@@ -833,11 +889,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       .reduce((acc, tx) => acc + tx.amount, 0);
 
     const remainingPlannedDebts = debts.reduce((acc, debt) => {
-      const isActive = debt.status === 'active' && debt.remaining_amount > 0;
-      if (!isActive) return acc;
-      if (isDebtInGracePeriod(debt, selectedMonth)) return acc;
-      if (periodPaymentSummary.paidDebtIds.has(debt.id)) return acc;
-      return acc + Math.min(debt.monthly_payment, debt.remaining_amount);
+      const debtStatus = periodPaymentSummary.debtStatusById.get(debt.id);
+      return acc + (debtStatus?.remainingPlannedAmount ?? 0);
     }, 0);
 
     const fixedDebtCommitment = paidDebtThisMonth + remainingPlannedDebts;

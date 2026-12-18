@@ -13,12 +13,21 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { formatCOP, formatShortDate, getTodayISO, parseCOPInput } from '../lib/format';
+import { formatCOP, formatMonthLabel, formatShortDate, getTodayISO, parseCOPInput } from '../lib/format';
+import {
+  DEBT_SCHEDULE_OPTIONS,
+  getDebtPaymentsPerMonth,
+  getDebtScheduledDatesForMonth,
+  sanitizePaymentDays,
+} from '../lib/debts';
 import { addMonthsToTodayISO, isDebtInGracePeriod } from '../lib/subscriptions';
 import type {
+  DebtPaymentSchedule,
+  DebtPeriodStatus,
   DebtsSubTab,
   KvDebt,
   KvLoanGiven,
+  KvSalaryConfig,
   NewKvDebtInput,
   NewKvLoanGivenInput,
 } from '../types/database';
@@ -26,7 +35,8 @@ import type {
 interface DebtsViewProps {
   debts: KvDebt[];
   loansGiven: KvLoanGiven[];
-  paidDebtIds: Set<string>;
+  salaryConfig: KvSalaryConfig | null;
+  debtStatusById: Map<string, DebtPeriodStatus>;
   payingKeys: Record<string, boolean>;
   selectedMonth: string;
   activeSubTab: DebtsSubTab;
@@ -45,6 +55,8 @@ interface DebtsViewProps {
         | 'total_installments'
         | 'paid_installments'
         | 'due_day'
+        | 'payment_schedule'
+        | 'payment_days'
         | 'status'
         | 'first_payment_date'
       >
@@ -67,7 +79,8 @@ interface DebtsViewProps {
 export function DebtsView({
   debts,
   loansGiven,
-  paidDebtIds,
+  salaryConfig,
+  debtStatusById,
   payingKeys,
   selectedMonth,
   activeSubTab,
@@ -88,7 +101,8 @@ export function DebtsView({
   const [totalAmountInput, setTotalAmountInput] = useState('');
   const [remainingAmountInput, setRemainingAmountInput] = useState('');
   const [monthlyPaymentInput, setMonthlyPaymentInput] = useState('');
-  const [dueDay, setDueDay] = useState('15');
+  const [paymentSchedule, setPaymentSchedule] = useState<DebtPaymentSchedule>('fixed');
+  const [selectedDays, setSelectedDays] = useState<number[]>([15]);
   const [firstPaymentDate, setFirstPaymentDate] = useState('');
   const [totalInstallments, setTotalInstallments] = useState('12');
   const [paidInstallments, setPaidInstallments] = useState('0');
@@ -118,14 +132,34 @@ export function DebtsView({
 
   const todayISO = getTodayISO();
 
+  const formPaymentsPerMonth = useMemo(
+    () => getDebtPaymentsPerMonth(paymentSchedule, selectedDays, salaryConfig),
+    [paymentSchedule, selectedDays, salaryConfig]
+  );
+
+  const isMultiPaymentForm = formPaymentsPerMonth > 1;
+  const parsedPerPaymentInput = parseCOPInput(monthlyPaymentInput);
+  const formMonthlyEquivalent = parsedPerPaymentInput * formPaymentsPerMonth;
+
+  const formScheduledPreview = useMemo(() => {
+    const primaryDay = selectedDays[0] ?? 15;
+    return getDebtScheduledDatesForMonth(
+      paymentSchedule,
+      selectedDays,
+      primaryDay,
+      selectedMonth,
+      salaryConfig
+    );
+  }, [paymentSchedule, selectedDays, selectedMonth, salaryConfig]);
+
   // Cálculo automático en tiempo real de Total de cuotas y Cuotas ya pagadas
   const autoInstallments = useMemo(() => {
     const montoTotal = parseCOPInput(totalAmountInput);
-    const cuotaMensual = parseCOPInput(monthlyPaymentInput);
-    if (montoTotal <= 0 || cuotaMensual <= 0) {
+    const valorCuota = parseCOPInput(monthlyPaymentInput);
+    if (montoTotal <= 0 || valorCuota <= 0) {
       return null;
     }
-    const autoTotal = Math.max(1, Math.ceil(montoTotal / cuotaMensual));
+    const autoTotal = Math.max(1, Math.ceil(montoTotal / valorCuota));
     const hasRemaining = remainingAmountInput.trim() !== '';
     const saldoPendiente = hasRemaining ? parseCOPInput(remainingAmountInput) : montoTotal;
     const autoPaid =
@@ -133,7 +167,7 @@ export function DebtsView({
         ? 0
         : Math.max(
             0,
-            Math.min(autoTotal, Math.floor((montoTotal - saldoPendiente) / cuotaMensual))
+            Math.min(autoTotal, Math.floor((montoTotal - saldoPendiente) / valorCuota))
           );
 
     return { autoTotal, autoPaid };
@@ -159,9 +193,12 @@ export function DebtsView({
   // Métricas "Lo que debo" sincronizadas con el resumen centralizado del periodo
   const activeDebts = debts.filter((d) => d.status === 'active' && d.remaining_amount > 0);
   const totalPendingDebt = activeDebts.reduce((acc, d) => acc + d.remaining_amount, 0);
-  const totalMonthlyCommitment = activeDebts
-    .filter((d) => !isDebtInGracePeriod(d, selectedMonth))
-    .reduce((acc, d) => acc + Math.min(d.monthly_payment, d.remaining_amount), 0);
+  const totalMonthlyCommitment = activeDebts.reduce((acc, d) => {
+    const st = debtStatusById.get(d.id);
+    if (st) return acc + st.monthlyPlannedAmount;
+    if (isDebtInGracePeriod(d, selectedMonth)) return acc;
+    return acc + Math.min(d.monthly_payment, d.remaining_amount);
+  }, 0);
 
   // Métricas "Me deben"
   const activeLoans = loansGiven.filter((l) => l.status === 'active' && l.remaining_amount > 0);
@@ -176,6 +213,33 @@ export function DebtsView({
     setTimeout(() => setFeedback(null), 4000);
   };
 
+  const handleScheduleChange = (nextSchedule: DebtPaymentSchedule) => {
+    setPaymentSchedule(nextSchedule);
+    if (nextSchedule === 'fixed') {
+      setSelectedDays((prev) => [prev[0] ?? 15]);
+    } else if (nextSchedule === 'biweekly') {
+      setSelectedDays([15, 31]);
+    } else if (nextSchedule === 'custom') {
+      setSelectedDays((prev) => (prev.length > 0 ? prev : [15]));
+    }
+  };
+
+  const handleToggleDay = (day: number) => {
+    if (paymentSchedule === 'fixed') {
+      setSelectedDays([day]);
+      return;
+    }
+    if (paymentSchedule === 'custom') {
+      setSelectedDays((prev) => {
+        if (prev.includes(day)) {
+          if (prev.length <= 1) return prev; // Siempre al menos 1 día seleccionado
+          return prev.filter((d) => d !== day);
+        }
+        return [...prev, day].sort((a, b) => a - b);
+      });
+    }
+  };
+
   const resetDebtForm = () => {
     setEditingDebtId(null);
     setName('');
@@ -183,7 +247,8 @@ export function DebtsView({
     setTotalAmountInput('');
     setRemainingAmountInput('');
     setMonthlyPaymentInput('');
-    setDueDay('15');
+    setPaymentSchedule('fixed');
+    setSelectedDays([15]);
     setFirstPaymentDate('');
     setTotalInstallments('12');
     setPaidInstallments('0');
@@ -199,7 +264,17 @@ export function DebtsView({
     setTotalAmountInput(String(Math.round(debt.total_amount)));
     setRemainingAmountInput(String(Math.round(debt.remaining_amount)));
     setMonthlyPaymentInput(String(Math.round(debt.monthly_payment)));
-    setDueDay(String(debt.due_day));
+    const nextSchedule = debt.payment_schedule ?? 'fixed';
+    setPaymentSchedule(nextSchedule);
+    if (nextSchedule === 'biweekly') {
+      setSelectedDays(
+        debt.payment_days.length >= 2 ? debt.payment_days.slice(0, 2) : [15, 31]
+      );
+    } else if (nextSchedule === 'custom') {
+      setSelectedDays(sanitizePaymentDays(debt.payment_days, debt.due_day));
+    } else {
+      setSelectedDays([debt.due_day || 15]);
+    }
     setFirstPaymentDate(debt.first_payment_date ?? '');
     setTotalInstallments(String(debt.total_installments));
     setPaidInstallments(String(debt.paid_installments));
@@ -213,16 +288,28 @@ export function DebtsView({
     e.preventDefault();
     setErrorMsg(null);
 
-    const monthly = parseCOPInput(monthlyPaymentInput);
+    const perPayment = parseCOPInput(monthlyPaymentInput);
     const total = parseCOPInput(totalAmountInput);
     const remaining = remainingAmountInput.trim()
       ? parseCOPInput(remainingAmountInput)
       : total;
 
-    if (!name.trim() || !creditor.trim() || monthly <= 0 || total <= 0) {
-      setErrorMsg('Completa nombre, acreedor, monto total y cuota mensual válidos.');
+    if (!name.trim() || !creditor.trim() || perPayment <= 0 || total <= 0) {
+      setErrorMsg('Completa nombre, acreedor, monto total y valor por pago válidos.');
       return;
     }
+
+    const effectivePaymentDays =
+      paymentSchedule === 'payday'
+        ? []
+        : paymentSchedule === 'biweekly'
+          ? [15, 31]
+          : sanitizePaymentDays(selectedDays, 15);
+
+    const primaryDueDay =
+      paymentSchedule === 'payday'
+        ? (formScheduledPreview[0]?.dayOfMonth ?? salaryConfig?.pay_days[0] ?? 15)
+        : (effectivePaymentDays[0] ?? 15);
 
     setSubmittingDebt(true);
     try {
@@ -232,10 +319,12 @@ export function DebtsView({
         creditor: creditor.trim(),
         total_amount: total,
         remaining_amount: clampedRemaining,
-        monthly_payment: monthly,
+        monthly_payment: perPayment,
         total_installments: Math.max(1, Number(totalInstallments) || 1),
         paid_installments: Math.max(0, Number(paidInstallments) || 0),
-        due_day: Math.min(31, Math.max(1, Number(dueDay) || 1)),
+        due_day: Math.min(31, Math.max(1, primaryDueDay)),
+        payment_schedule: paymentSchedule,
+        payment_days: effectivePaymentDays,
         status: (clampedRemaining <= 0 ? 'paid' : 'active') as 'active' | 'paid',
         first_payment_date: firstPaymentDate.trim() || null,
       };
@@ -484,7 +573,9 @@ export function DebtsView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-zinc-300">Cuota Mensual (COP) *</label>
+                  <label className="text-xs font-medium text-zinc-300">
+                    {isMultiPaymentForm ? 'Valor por pago (COP) *' : 'Cuota Mensual (COP) *'}
+                  </label>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -495,8 +586,10 @@ export function DebtsView({
                     className="vault-input w-full rounded-xl px-3.5 py-2.5"
                   />
                   {monthlyPaymentInput && (
-                    <p className="text-[11px] text-purple-300">
-                      {formatCOP(parseCOPInput(monthlyPaymentInput))}
+                    <p className="text-[11px] text-purple-300 tabular-nums">
+                      {isMultiPaymentForm
+                        ? `${formatCOP(parsedPerPaymentInput)} / pago · ${formatCOP(formMonthlyEquivalent)} / mes (${formPaymentsPerMonth} pagos)`
+                        : formatCOP(parsedPerPaymentInput)}
                     </p>
                   )}
                 </div>
@@ -542,18 +635,22 @@ export function DebtsView({
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-zinc-300">
-                    Día de corte / pago (1-31)
+                    Días de pago / Frecuencia
                   </label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={31}
-                    required
-                    value={dueDay}
-                    onChange={(e) => setDueDay(e.target.value)}
-                    className="vault-input w-full rounded-xl px-3.5 py-2.5"
-                  />
+                  <select
+                    value={paymentSchedule}
+                    onChange={(e) => handleScheduleChange(e.target.value as DebtPaymentSchedule)}
+                    className="vault-input w-full rounded-xl px-3.5 py-2.5 cursor-pointer"
+                  >
+                    {DEBT_SCHEDULE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value} className="bg-[#12101c] text-white">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-zinc-400">
+                    {DEBT_SCHEDULE_OPTIONS.find((o) => o.value === paymentSchedule)?.description}
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">
@@ -666,6 +763,82 @@ export function DebtsView({
                 </div>
               </div>
 
+              {/* Mini calendario interactivo (Día fijo / Personalizado) o Vista previa calculada (Payday / Quincenal) */}
+              {paymentSchedule === 'fixed' || paymentSchedule === 'custom' ? (
+                <div className="rounded-xl bg-[#0b0a12] border border-purple-500/25 p-3.5 sm:p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-white inline-flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-purple-400" />
+                        {paymentSchedule === 'fixed'
+                          ? 'Selecciona el día de pago del mes'
+                          : 'Selecciona los días de pago en el calendario'}
+                      </p>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">
+                        {paymentSchedule === 'fixed'
+                          ? `Día seleccionado: ${selectedDays[0] === 31 ? 'Fin de mes (31)' : `Día ${selectedDays[0] ?? 15}`}`
+                          : `Días seleccionados (${selectedDays.length}): ${selectedDays
+                              .map((d) => (d === 31 ? 'Fin de mes' : String(d)))
+                              .join(', ')}`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleDay(31)}
+                      className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors self-start sm:self-auto cursor-pointer ${
+                        selectedDays.includes(31)
+                          ? 'bg-purple-600/35 border-purple-400 text-white'
+                          : 'bg-[#12101c] border-purple-500/30 text-purple-200 hover:border-purple-400'
+                      }`}
+                    >
+                      Fin de mes / 31
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+                    {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => {
+                      const isSelected = selectedDays.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() => handleToggleDay(day)}
+                          className={`min-h-[40px] sm:min-h-[44px] rounded-lg text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
+                            isSelected
+                              ? 'bg-purple-600/40 border-purple-400 text-white shadow-[0_0_12px_-4px_rgba(168,85,247,0.85)]'
+                              : 'bg-[#12101c] border-zinc-800/90 text-zinc-300 hover:border-purple-500/50 hover:text-white'
+                          }`}
+                        >
+                          {day}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[#0b0a12] border border-purple-500/25 p-3.5 sm:p-4 space-y-2">
+                  <p className="text-xs font-semibold text-purple-200 inline-flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                    {paymentSchedule === 'payday'
+                      ? 'Sincronizado automáticamente con tu módulo Salario (respeta fines de semana y festivos de Colombia)'
+                      : 'Programación Quincenal (días 15 y fin de mes)'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-zinc-400">
+                      Próximos pagos ({formatMonthLabel(selectedMonth)}):
+                    </span>
+                    {formScheduledPreview.map((item) => (
+                      <span
+                        key={item.dateISO}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600/20 border border-purple-400/40 text-purple-100 font-semibold tabular-nums"
+                      >
+                        {formatShortDate(item.dateISO).replace(/\s\d{4}$/, '')}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {effectiveTotalInstallments > 0 && (
                 <div className="rounded-xl bg-[#0b0a12] border border-purple-500/20 px-3.5 py-2.5 text-xs text-zinc-300 flex flex-wrap items-center justify-between gap-2">
                   <span>
@@ -740,8 +913,12 @@ export function DebtsView({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {debts.map((debt) => {
                 const isPaidOff = debt.status === 'paid' || debt.remaining_amount <= 0;
-                const inGrace = !isPaidOff && isDebtInGracePeriod(debt, selectedMonth);
-                const paidThisMonth = paidDebtIds.has(debt.id);
+                const debtStatus = debtStatusById.get(debt.id);
+                const inGrace = !isPaidOff && (debtStatus?.isInGracePeriod ?? isDebtInGracePeriod(debt, selectedMonth));
+                const paidCount = debtStatus?.paidCount ?? 0;
+                const expectedPayments = debtStatus?.expectedPayments ?? 1;
+                const paidThisMonth = debtStatus?.isFullyPaid ?? false;
+                const scheduleLabel = debtStatus?.scheduleLabel ?? `Día ${debt.due_day}`;
                 const isPayingThis = Boolean(payingKeys[`debt:${debt.id}`]);
                 const paidAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
                 const progress =
@@ -758,7 +935,7 @@ export function DebtsView({
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
-                        <div className="space-y-1">
+                        <div className="space-y-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="text-base font-bold text-white">{debt.name}</h3>
                             {isPaidOff ? (
@@ -773,7 +950,13 @@ export function DebtsView({
                               </span>
                             ) : paidThisMonth ? (
                               <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                                Pagada este mes
+                                {expectedPayments > 1
+                                  ? `Pagado ${paidCount}/${expectedPayments} este mes`
+                                  : 'Pagada este mes'}
+                              </span>
+                            ) : expectedPayments > 1 && paidCount > 0 ? (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-400/35">
+                                Pagado {paidCount} / {expectedPayments} este mes
                               </span>
                             ) : (
                               <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">
@@ -782,7 +965,7 @@ export function DebtsView({
                             )}
                           </div>
                           <p className="text-xs text-zinc-400 inline-flex items-center gap-1.5">
-                            <Building2 className="w-3.5 h-3.5 text-purple-400" />
+                            <Building2 className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                             {debt.creditor}
                           </p>
                         </div>
@@ -808,15 +991,22 @@ export function DebtsView({
                       </div>
 
                       <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#0b0a12] border border-purple-500/15 p-3">
-                        <div>
-                          <p className="text-[11px] text-zinc-500">Cuota Mensual</p>
-                          <p className="text-sm font-bold text-purple-300 tabular-nums">
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-zinc-500">
+                            {expectedPayments > 1 ? 'Valor por pago' : 'Cuota Mensual'}
+                          </p>
+                          <p className="text-sm font-bold text-purple-300 tabular-nums break-words">
                             {formatCOP(debt.monthly_payment)}
                           </p>
+                          {expectedPayments > 1 && (
+                            <p className="text-[10px] text-zinc-400 mt-0.5 tabular-nums">
+                              {formatCOP(debt.monthly_payment * expectedPayments, false)} / mes
+                            </p>
+                          )}
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <p className="text-[11px] text-zinc-500">Saldo Pendiente</p>
-                          <p className="text-sm font-bold text-white tabular-nums">
+                          <p className="text-sm font-bold text-white tabular-nums break-words">
                             {formatCOP(debt.remaining_amount)}
                           </p>
                         </div>
@@ -838,10 +1028,10 @@ export function DebtsView({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between text-xs text-zinc-400">
+                      <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-zinc-400">
                         <span className="inline-flex items-center gap-1.5">
-                          <Calendar className="w-3.5 h-3.5 text-purple-400" />
-                          Día de corte/pago: <strong className="text-zinc-200">{debt.due_day}</strong>
+                          <Calendar className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                          <strong className="text-zinc-200">{scheduleLabel}</strong>
                         </span>
                         <span>
                           Cuotas:{' '}
@@ -856,13 +1046,15 @@ export function DebtsView({
                       type="button"
                       disabled={isPaidOff || isPayingThis}
                       onClick={() => void handlePayDebt(debt)}
-                      className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                      className="neon-button min-h-[44px] w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
                       {isPaidOff
                         ? 'Deuda liquidada'
                         : isPayingThis
                           ? 'Registrando pago...'
-                          : 'Registrar Pago de Cuota'}
+                          : expectedPayments > 1
+                            ? `Registrar Pago (${paidCount}/${expectedPayments} este mes)`
+                            : 'Registrar Pago de Cuota'}
                     </button>
                   </article>
                 );

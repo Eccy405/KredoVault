@@ -532,7 +532,8 @@ export default function App() {
               <DebtsView
                 debts={debts}
                 loansGiven={loansGiven}
-                paidDebtIds={periodPaymentSummary.paidDebtIds}
+                salaryConfig={salaryConfig}
+                debtStatusById={periodPaymentSummary.debtStatusById}
                 payingKeys={payingKeys}
                 selectedMonth={selectedMonth}
                 activeSubTab={debtsSubTab}

@@ -1,5 +1,7 @@
 import { supabase } from './supabase';
+import { normalizeDebtSchedule } from './debts';
 import type {
+  DebtPaymentSchedule,
   KvDebt,
   KvLoanGiven,
   KvSalaryConfig,
@@ -16,6 +18,101 @@ import type {
   UpsertKvSalaryConfigInput,
   UpsertKvUserBalancesInput,
 } from '../types/database';
+
+const DEBT_SCHEDULE_FALLBACK_KEY = 'eccyplan_debt_schedules_v1';
+
+interface CachedDebtSchedule {
+  payment_schedule: DebtPaymentSchedule;
+  payment_days: number[];
+}
+
+function readLocalDebtSchedules(): Record<string, CachedDebtSchedule> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DEBT_SCHEDULE_FALLBACK_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalDebtSchedule(
+  debtId: string,
+  schedule: DebtPaymentSchedule,
+  days: number[]
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const map = readLocalDebtSchedules();
+    map[debtId] = { payment_schedule: schedule, payment_days: days };
+    window.localStorage.setItem(DEBT_SCHEDULE_FALLBACK_KEY, JSON.stringify(map));
+  } catch {
+    // Ignorar errores de cuota de almacenamiento local
+  }
+}
+
+function removeLocalDebtSchedule(debtId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const map = readLocalDebtSchedules();
+    if (debtId in map) {
+      delete map[debtId];
+      window.localStorage.setItem(DEBT_SCHEDULE_FALLBACK_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // noop
+  }
+}
+
+function isMissingDebtScheduleColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: string; message?: string; details?: string };
+  const code = String(errObj.code ?? '');
+  const msg = `${errObj.message ?? ''} ${errObj.details ?? ''}`.toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('payment_schedule') ||
+    msg.includes('payment_days')
+  );
+}
+
+function mapDebtRow(
+  row: Record<string, unknown>,
+  localSchedules: Record<string, CachedDebtSchedule>
+): KvDebt {
+  const id = String(row.id);
+  const dueDay = Number(row.due_day);
+  const hasRemoteSchedule =
+    typeof row.payment_schedule === 'string' && row.payment_schedule.length > 0;
+  const fallback = localSchedules[id];
+
+  const normalized = normalizeDebtSchedule(
+    hasRemoteSchedule ? row.payment_schedule : fallback?.payment_schedule,
+    hasRemoteSchedule ? row.payment_days : fallback?.payment_days,
+    dueDay
+  );
+
+  return {
+    id,
+    user_id: String(row.user_id),
+    name: String(row.name),
+    creditor: String(row.creditor),
+    total_amount: Number(row.total_amount),
+    remaining_amount: Number(row.remaining_amount),
+    monthly_payment: Number(row.monthly_payment),
+    total_installments: Number(row.total_installments),
+    paid_installments: Number(row.paid_installments),
+    due_day: dueDay,
+    payment_schedule: normalized.payment_schedule,
+    payment_days: normalized.payment_days,
+    status: (row.status === 'paid' ? 'paid' : 'active') as KvDebt['status'],
+    first_payment_date: row.first_payment_date ? String(row.first_payment_date) : null,
+    created_at: String(row.created_at),
+  };
+}
 
 function normalizeDeductions(raw: unknown): SalaryDeduction[] {
   if (!Array.isArray(raw)) return [];
@@ -70,9 +167,7 @@ export async function fetchAllKvData(): Promise<{
       .order('created_at', { ascending: false }),
     client
       .from('kv_debts')
-      .select(
-        'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, first_payment_date, created_at'
-      )
+      .select('*')
       .eq('user_id', userId)
       .order('due_day', { ascending: true }),
     client
@@ -145,21 +240,16 @@ export async function fetchAllKvData(): Promise<{
       }
     : null;
 
+  const localDebtSchedules = readLocalDebtSchedules();
+
   return {
     transactions: (txRes.data ?? []).map((row) => ({
       ...row,
       amount: Number(row.amount),
     })) as KvTransaction[],
-    debts: (debtRes.data ?? []).map((row) => ({
-      ...row,
-      total_amount: Number(row.total_amount),
-      remaining_amount: Number(row.remaining_amount),
-      monthly_payment: Number(row.monthly_payment),
-      total_installments: Number(row.total_installments),
-      paid_installments: Number(row.paid_installments),
-      due_day: Number(row.due_day),
-      first_payment_date: row.first_payment_date ?? null,
-    })) as KvDebt[],
+    debts: (debtRes.data ?? []).map((row) =>
+      mapDebtRow(row as Record<string, unknown>, localDebtSchedules)
+    ),
     loansGiven: (loansRes.data ?? []).map((row) => ({
       ...row,
       total_amount: Number(row.total_amount),
@@ -226,38 +316,55 @@ export async function createKvDebt(input: NewKvDebtInput): Promise<KvDebt> {
 
   const remaining = Math.max(0, input.remaining_amount);
   const status = input.status ?? (remaining <= 0 ? 'paid' : 'active');
+  const normalized = normalizeDebtSchedule(
+    input.payment_schedule,
+    input.payment_days,
+    input.due_day
+  );
 
-  const { data, error } = await client
+  const basePayload = {
+    user_id: userId,
+    name: input.name,
+    creditor: input.creditor,
+    total_amount: input.total_amount,
+    remaining_amount: remaining,
+    monthly_payment: input.monthly_payment,
+    total_installments: input.total_installments,
+    paid_installments: input.paid_installments ?? 0,
+    due_day: input.due_day,
+    status,
+    first_payment_date: input.first_payment_date?.trim() || null,
+  };
+
+  const extendedPayload = {
+    ...basePayload,
+    payment_schedule: normalized.payment_schedule,
+    payment_days: normalized.payment_days,
+  };
+
+  let { data, error } = await client
     .from('kv_debts')
-    .insert({
-      user_id: userId,
-      name: input.name,
-      creditor: input.creditor,
-      total_amount: input.total_amount,
-      remaining_amount: remaining,
-      monthly_payment: input.monthly_payment,
-      total_installments: input.total_installments,
-      paid_installments: input.paid_installments ?? 0,
-      due_day: input.due_day,
-      status,
-      first_payment_date: input.first_payment_date?.trim() || null,
-    })
-    .select(
-      'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, first_payment_date, created_at'
-    )
+    .insert(extendedPayload)
+    .select('*')
     .single();
 
+  if (error && isMissingDebtScheduleColumnError(error)) {
+    const retry = await client
+      .from('kv_debts')
+      .insert(basePayload)
+      .select('*')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error) throw error;
-  return {
-    ...data,
-    total_amount: Number(data.total_amount),
-    remaining_amount: Number(data.remaining_amount),
-    monthly_payment: Number(data.monthly_payment),
-    total_installments: Number(data.total_installments),
-    paid_installments: Number(data.paid_installments),
-    due_day: Number(data.due_day),
-    first_payment_date: data.first_payment_date ?? null,
-  } as KvDebt;
+
+  const createdId = String((data as Record<string, unknown>).id);
+  saveLocalDebtSchedule(createdId, normalized.payment_schedule, normalized.payment_days);
+  return mapDebtRow(data as Record<string, unknown>, {
+    [createdId]: normalized,
+  });
 }
 
 export async function updateKvDebt(
@@ -273,6 +380,8 @@ export async function updateKvDebt(
       | 'total_installments'
       | 'paid_installments'
       | 'due_day'
+      | 'payment_schedule'
+      | 'payment_days'
       | 'status'
       | 'first_payment_date'
     >
@@ -281,27 +390,62 @@ export async function updateKvDebt(
   const client = requireSupabase();
   const userId = await getAuthenticatedUserId();
 
-  const { data, error } = await client
+  const hasSchedulePatch =
+    patch.payment_schedule !== undefined || patch.payment_days !== undefined;
+  const normalizedPatch = hasSchedulePatch
+    ? normalizeDebtSchedule(patch.payment_schedule, patch.payment_days, patch.due_day ?? 15)
+    : null;
+
+  const extendedPatch = normalizedPatch
+    ? {
+        ...patch,
+        payment_schedule: normalizedPatch.payment_schedule,
+        payment_days: normalizedPatch.payment_days,
+      }
+    : patch;
+
+  let { data, error } = await client
     .from('kv_debts')
-    .update(patch)
+    .update(extendedPatch)
     .eq('id', id)
     .eq('user_id', userId)
-    .select(
-      'id, user_id, name, creditor, total_amount, remaining_amount, monthly_payment, total_installments, paid_installments, due_day, status, first_payment_date, created_at'
-    )
+    .select('*')
     .single();
 
+  if (error && isMissingDebtScheduleColumnError(error)) {
+    const fallbackPatch = { ...patch };
+    delete fallbackPatch.payment_schedule;
+    delete fallbackPatch.payment_days;
+
+    if (Object.keys(fallbackPatch).length > 0) {
+      const retry = await client
+        .from('kv_debts')
+        .update(fallbackPatch)
+        .eq('id', id)
+        .eq('user_id', userId)
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
+    } else {
+      const fetchExisting = await client
+        .from('kv_debts')
+        .select('*')
+        .eq('id', id)
+        .eq('user_id', userId)
+        .single();
+      data = fetchExisting.data;
+      error = fetchExisting.error;
+    }
+  }
+
   if (error) throw error;
-  return {
-    ...data,
-    total_amount: Number(data.total_amount),
-    remaining_amount: Number(data.remaining_amount),
-    monthly_payment: Number(data.monthly_payment),
-    total_installments: Number(data.total_installments),
-    paid_installments: Number(data.paid_installments),
-    due_day: Number(data.due_day),
-    first_payment_date: data.first_payment_date ?? null,
-  } as KvDebt;
+
+  if (normalizedPatch) {
+    saveLocalDebtSchedule(id, normalizedPatch.payment_schedule, normalizedPatch.payment_days);
+  }
+  const localMap = readLocalDebtSchedules();
+  return mapDebtRow(data as Record<string, unknown>, localMap);
 }
 
 export async function deleteKvDebt(id: string): Promise<void> {
@@ -315,6 +459,7 @@ export async function deleteKvDebt(id: string): Promise<void> {
     .eq('user_id', userId);
 
   if (error) throw error;
+  removeLocalDebtSchedule(id);
 }
 
 export async function createKvSubscription(

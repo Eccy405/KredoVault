@@ -79,8 +79,11 @@ export function DashboardView({
   const [initialBalanceInput, setInitialBalanceInput] = useState('');
   const [savingBalance, setSavingBalance] = useState(false);
 
-  const { paidDebtIds, subscriptionStatusById, closestPendingPayment: closestPayment } =
-    periodPaymentSummary;
+  const {
+    debtStatusById,
+    subscriptionStatusById,
+    closestPendingPayment: closestPayment,
+  } = periodPaymentSummary;
 
   // Deudas activas que SÍ se cobran en el periodo seleccionado (excluye las en periodo de gracia)
   const activeDebts = useMemo(
@@ -1010,9 +1013,15 @@ export function DashboardView({
           ) : (
             <div className="space-y-3">
               {activeDebts.slice(0, 4).map((debt) => {
-                const isPaidThisMonth = paidDebtIds.has(debt.id);
+                const debtStatus = debtStatusById.get(debt.id);
+                const isPaidThisMonth = debtStatus?.isFullyPaid ?? false;
+                const expectedPayments = debtStatus?.expectedPayments ?? 1;
+                const paidCount = debtStatus?.paidCount ?? 0;
+                const scheduleLabel = debtStatus?.scheduleLabel ?? `Día ${debt.due_day}`;
                 const lockKey = `debt:${debt.id}`;
-                const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
+                const dueAmount =
+                  debtStatus?.perPaymentAmount ??
+                  Math.min(debt.monthly_payment, debt.remaining_amount);
                 const paidDebtAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
                 const debtProgress =
                   debt.total_amount > 0
@@ -1033,8 +1042,8 @@ export function DashboardView({
                           </span>
                         </p>
                         <p className="text-xs text-zinc-400 mt-0.5">
-                          Corte día{' '}
-                          <span className="text-zinc-200 font-medium">{debt.due_day}</span> · Cuota{' '}
+                          <span className="text-zinc-200 font-medium">{scheduleLabel}</span> ·{' '}
+                          {expectedPayments > 1 ? 'Pago' : 'Cuota'}{' '}
                           <span className="text-purple-300 font-medium tabular-nums">
                             {formatCOP(dueAmount)}
                           </span>
@@ -1043,7 +1052,9 @@ export function DashboardView({
                       {isPaidThisMonth ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          Pagada
+                          {expectedPayments > 1
+                            ? `Pagado ${paidCount}/${expectedPayments}`
+                            : 'Pagada'}
                         </span>
                       ) : (
                         <button
@@ -1055,7 +1066,11 @@ export function DashboardView({
                           }}
                           className="min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 disabled:opacity-45 cursor-pointer"
                         >
-                          {payingKeys[lockKey] ? 'Pagando...' : 'Pagar cuota'}
+                          {payingKeys[lockKey]
+                            ? 'Pagando...'
+                            : expectedPayments > 1
+                              ? `Pagar (${paidCount}/${expectedPayments})`
+                              : 'Pagar cuota'}
                         </button>
                       )}
                     </div>

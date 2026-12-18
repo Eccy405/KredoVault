@@ -1,5 +1,6 @@
 export type TransactionType = 'income' | 'expense';
 export type DebtStatus = 'active' | 'paid';
+export type DebtPaymentSchedule = 'fixed' | 'payday' | 'biweekly' | 'custom';
 export type LoanStatus = 'active' | 'paid';
 export type DebtsSubTab = 'debo' | 'me-deben';
 export type SubscriptionsSubTab = 'suscripciones' | 'casa' | 'conectividad';
@@ -84,10 +85,12 @@ export interface KvDebt {
   creditor: string;
   total_amount: number;
   remaining_amount: number;
-  monthly_payment: number;
+  monthly_payment: number; // Valor por cuota/pago
   total_installments: number;
   paid_installments: number;
-  due_day: number; // 1-31
+  due_day: number; // 1-31 (día principal / respaldo retrocompatible)
+  payment_schedule: DebtPaymentSchedule;
+  payment_days: number[]; // Días del mes (1-31) para 'fixed', 'biweekly' o 'custom'
   status: DebtStatus;
   first_payment_date: string | null; // YYYY-MM-DD (Periodo de gracia opcional)
   created_at: string;
@@ -102,6 +105,8 @@ export interface NewKvDebtInput {
   total_installments: number;
   paid_installments?: number;
   due_day: number;
+  payment_schedule?: DebtPaymentSchedule;
+  payment_days?: number[];
   status?: DebtStatus;
   first_payment_date?: string | null;
 }
@@ -321,10 +326,25 @@ export type ClosestPendingPayment =
       debt: KvDebt;
     };
 
+export interface DebtPeriodStatus {
+  paidCount: number;
+  expectedPayments: number;
+  isFullyPaid: boolean;
+  perPaymentAmount: number;
+  monthlyPlannedAmount: number;
+  remainingPlannedAmount: number;
+  daysUntil: number;
+  dayOfMonth: number;
+  nextDateISO: string;
+  scheduleLabel: string;
+  isInGracePeriod: boolean;
+}
+
 export interface PeriodPaymentSummary {
   monthKey: string;
   monthRefDate: string;
   paidDebtIds: Set<string>;
+  debtStatusById: Map<string, DebtPeriodStatus>;
   subscriptionStatusById: Map<string, SubscriptionPeriodStatus>;
   closestPendingPayment: ClosestPendingPayment | null;
 }
