@@ -39,7 +39,15 @@ export async function exportTransactionsToExcelXLSX(
   const fileName = `EccyPlan_Movimientos_${fileSuffix}.xlsx`;
 
   const sheet = workbook.addWorksheet('Movimientos', {
-    views: [{ state: 'frozen', ySplit: 7 }],
+    views: [
+      {
+        state: 'frozen',
+        ySplit: 7,
+        showGridLines: false,
+        zoomScale: 120,
+        activeCell: 'A1',
+      },
+    ],
     properties: { defaultRowHeight: 22 },
     pageSetup: {
       orientation: 'landscape',
@@ -98,9 +106,9 @@ export async function exportTransactionsToExcelXLSX(
   const colWidths = {
     date: Math.min(20, Math.max(15, maxDateLen + 5)),
     type: Math.min(18, Math.max(13, maxTypeLen + 5)),
-    category: Math.min(34, Math.max(20, maxCategoryLen + 5)),
-    description: Math.min(58, Math.max(38, maxDescLen + 4)),
-    amount: Math.min(28, Math.max(20, maxAmountLen + 5)),
+    category: Math.min(34, Math.max(22, maxCategoryLen + 5)),
+    description: Math.min(64, Math.max(44, maxDescLen + 6)),
+    amount: Math.min(28, Math.max(22, maxAmountLen + 5)),
   };
 
   sheet.columns = [
