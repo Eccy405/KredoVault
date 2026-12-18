@@ -19,7 +19,6 @@ import type {
   DebtsSubTab,
   KvDebt,
   KvLoanGiven,
-  KvTransaction,
   NewKvDebtInput,
   NewKvLoanGivenInput,
 } from '../types/database';
@@ -27,7 +26,8 @@ import type {
 interface DebtsViewProps {
   debts: KvDebt[];
   loansGiven: KvLoanGiven[];
-  transactions: KvTransaction[];
+  paidDebtIds: Set<string>;
+  payingKeys: Record<string, boolean>;
   selectedMonth: string;
   activeSubTab: DebtsSubTab;
   onSubTabChange: (subTab: DebtsSubTab) => void;
@@ -67,7 +67,8 @@ interface DebtsViewProps {
 export function DebtsView({
   debts,
   loansGiven,
-  transactions,
+  paidDebtIds,
+  payingKeys,
   selectedMonth,
   activeSubTab,
   onSubTabChange,
@@ -94,7 +95,6 @@ export function DebtsView({
   const [totalManualOverride, setTotalManualOverride] = useState(false);
   const [paidManualOverride, setPaidManualOverride] = useState(false);
   const [submittingDebt, setSubmittingDebt] = useState(false);
-  const [payingDebtId, setPayingDebtId] = useState<string | null>(null);
 
   // --- Estado "Me deben" (kv_loans_given) ---
   const [showLoanForm, setShowLoanForm] = useState(false);
@@ -156,13 +156,7 @@ export function DebtsView({
     effectiveTotalInstallments - effectivePaidInstallments
   );
 
-  // Métricas "Lo que debo"
-  const paidDebtIdsThisMonth = new Set(
-    transactions
-      .filter((tx) => tx.date.startsWith(selectedMonth) && tx.debt_id)
-      .map((tx) => tx.debt_id as string)
-  );
-
+  // Métricas "Lo que debo" sincronizadas con el resumen centralizado del periodo
   const activeDebts = debts.filter((d) => d.status === 'active' && d.remaining_amount > 0);
   const totalPendingDebt = activeDebts.reduce((acc, d) => acc + d.remaining_amount, 0);
   const totalMonthlyCommitment = activeDebts
@@ -263,18 +257,7 @@ export function DebtsView({
 
   const handlePayDebt = async (debt: KvDebt) => {
     setErrorMsg(null);
-    setPayingDebtId(debt.id);
-    try {
-      await onPayInstallment(debt);
-      const amountPaid = Math.min(debt.monthly_payment, debt.remaining_amount);
-      showToast(
-        `Cuota de ${debt.name} (${formatCOP(amountPaid)}) descontada y registrada en Movimientos.`
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago de cuota.');
-    } finally {
-      setPayingDebtId(null);
-    }
+    await onPayInstallment(debt);
   };
 
   const handleLoanSubmit = async (e: FormEvent) => {
@@ -758,7 +741,8 @@ export function DebtsView({
               {debts.map((debt) => {
                 const isPaidOff = debt.status === 'paid' || debt.remaining_amount <= 0;
                 const inGrace = !isPaidOff && isDebtInGracePeriod(debt, selectedMonth);
-                const paidThisMonth = paidDebtIdsThisMonth.has(debt.id);
+                const paidThisMonth = paidDebtIds.has(debt.id);
+                const isPayingThis = Boolean(payingKeys[`debt:${debt.id}`]);
                 const paidAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
                 const progress =
                   debt.total_amount > 0
@@ -870,13 +854,13 @@ export function DebtsView({
 
                     <button
                       type="button"
-                      disabled={isPaidOff || payingDebtId === debt.id}
+                      disabled={isPaidOff || isPayingThis}
                       onClick={() => void handlePayDebt(debt)}
                       className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
                       {isPaidOff
                         ? 'Deuda liquidada'
-                        : payingDebtId === debt.id
+                        : isPayingThis
                           ? 'Registrando pago...'
                           : 'Registrar Pago de Cuota'}
                     </button>

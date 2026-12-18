@@ -21,40 +21,32 @@ import {
   formatCOP,
   formatMonthLabel,
   formatShortDate,
-  getDaysUntilBillingDay,
   parseCOPInput,
 } from '../lib/format';
 import { getNextUpcomingSalaryPayment } from '../lib/salary';
 import {
-  getBillingCycleLabel,
-  getEffectiveSubscriptionAmount,
-  getNextSubscriptionBillingInfo,
-  getPaymentsPerMonth,
-  getReferenceDateForMonth,
   getSubscriptionGroup,
   getSubscriptionGroupLabel,
-  getSubscriptionPromoStatus,
   isDebtInGracePeriod,
   isMultiPaymentCycle,
 } from '../lib/subscriptions';
-import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
 import type {
   ActiveTab,
   KvDebt,
   KvSalaryConfig,
   KvSavingsGoal,
   KvSubscription,
-  KvTransaction,
   MonthlyCashflowMetrics,
   NavigateOptions,
-  SubscriptionGroup,
+  PeriodPaymentSummary,
 } from '../types/database';
 
 interface DashboardViewProps {
   metrics: MonthlyCashflowMetrics;
+  periodPaymentSummary: PeriodPaymentSummary;
+  payingKeys: Record<string, boolean>;
   debts: KvDebt[];
   subscriptions: KvSubscription[];
-  transactions: KvTransaction[];
   savingsGoals: KvSavingsGoal[];
   salaryConfig: KvSalaryConfig | null;
   onNavigate: (tab: ActiveTab, options?: NavigateOptions) => void;
@@ -62,28 +54,6 @@ interface DashboardViewProps {
   onQuickPayDebt: (debt: KvDebt) => Promise<void>;
   onQuickPaySubscription: (sub: KvSubscription) => Promise<void>;
 }
-
-type ClosestPaymentCandidate =
-  | {
-      kind: SubscriptionGroup;
-      id: string;
-      name: string;
-      subtitle: string;
-      amount: number;
-      dayOfMonth: number;
-      daysUntil: number;
-      subscription: KvSubscription;
-    }
-  | {
-      kind: 'debt';
-      id: string;
-      name: string;
-      subtitle: string;
-      amount: number;
-      dayOfMonth: number;
-      daysUntil: number;
-      debt: KvDebt;
-    };
 
 function handleCardKeyDown(e: KeyboardEvent, action: () => void) {
   if (e.key === 'Enter' || e.key === ' ') {
@@ -94,9 +64,10 @@ function handleCardKeyDown(e: KeyboardEvent, action: () => void) {
 
 export function DashboardView({
   metrics,
+  periodPaymentSummary,
+  payingKeys,
   debts,
   subscriptions,
-  transactions,
   savingsGoals,
   salaryConfig,
   onNavigate,
@@ -107,32 +78,9 @@ export function DashboardView({
   const [editingBalance, setEditingBalance] = useState(false);
   const [initialBalanceInput, setInitialBalanceInput] = useState('');
   const [savingBalance, setSavingBalance] = useState(false);
-  const [payingClosest, setPayingClosest] = useState(false);
 
-  const paidDebtIdsThisMonth = useMemo(
-    () =>
-      new Set(
-        transactions
-          .filter((tx) => tx.date.startsWith(metrics.monthKey) && tx.debt_id)
-          .map((tx) => tx.debt_id as string)
-      ),
-    [transactions, metrics.monthKey]
-  );
-
-  const paidSubCountThisMonth = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const tx of transactions) {
-      if (tx.type !== 'expense' || !tx.date.startsWith(metrics.monthKey)) continue;
-      const key = (tx.description ?? '').trim().toLowerCase();
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return counts;
-  }, [transactions, metrics.monthKey]);
-
-  const monthRefDate = useMemo(
-    () => getReferenceDateForMonth(metrics.monthKey),
-    [metrics.monthKey]
-  );
+  const { paidDebtIds, subscriptionStatusById, closestPendingPayment: closestPayment } =
+    periodPaymentSummary;
 
   // Deudas activas que SÍ se cobran en el periodo seleccionado (excluye las en periodo de gracia)
   const activeDebts = useMemo(
@@ -164,69 +112,10 @@ export function DashboardView({
     [subscriptions]
   );
 
-  // Compromiso pendiente más cercano a vencer (Casa + Conectividad + Suscripciones + Deudas activas)
-  const closestPayment: ClosestPaymentCandidate | null = useMemo(() => {
-    const candidates: ClosestPaymentCandidate[] = [];
-
-    for (const sub of [
-      ...activeHouseCommitments,
-      ...activeConnectivityPlans,
-      ...activeDiscretionarySubs,
-    ]) {
-      const paidCount =
-        paidSubCountThisMonth.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ?? 0;
-      const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-      if (paidCount >= expectedPayments) continue;
-      const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
-      const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
-      candidates.push({
-        kind: getSubscriptionGroup(sub.category),
-        id: sub.id,
-        name: sub.name,
-        subtitle: `${sub.category} · ${getBillingCycleLabel(sub.billing_cycle)}`,
-        amount: effectiveAmount,
-        dayOfMonth: billingInfo.dayOfMonth,
-        daysUntil: billingInfo.daysUntil,
-        subscription: sub,
-      });
-    }
-
-    for (const debt of activeDebts) {
-      if (paidDebtIdsThisMonth.has(debt.id)) continue;
-      const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
-      if (dueAmount <= 0) continue;
-      candidates.push({
-        kind: 'debt',
-        id: debt.id,
-        name: debt.name,
-        subtitle: debt.creditor,
-        amount: dueAmount,
-        dayOfMonth: debt.due_day,
-        daysUntil: getDaysUntilBillingDay(debt.due_day),
-        debt,
-      });
-    }
-
-    if (candidates.length === 0) return null;
-
-    candidates.sort((a, b) => {
-      if (a.daysUntil !== b.daysUntil) return a.daysUntil - b.daysUntil;
-      return b.amount - a.amount;
-    });
-
-    return candidates[0];
-  }, [
-    activeHouseCommitments,
-    activeConnectivityPlans,
-    activeDiscretionarySubs,
-    activeDebts,
-    paidSubCountThisMonth,
-    paidDebtIdsThisMonth,
-    salaryConfig,
-    monthRefDate,
-  ]);
-
-  const nextSalary = getNextUpcomingSalaryPayment(salaryConfig);
+  const nextSalary = useMemo(
+    () => getNextUpcomingSalaryPayment(salaryConfig),
+    [salaryConfig]
+  );
 
   const totalGoalsTarget = savingsGoals.reduce((acc, g) => acc + g.target_amount, 0);
   const totalGoalsSaved = savingsGoals.reduce((acc, g) => acc + g.current_amount, 0);
@@ -266,17 +155,15 @@ export function DashboardView({
 
   const handlePayClosest = async () => {
     if (!closestPayment) return;
-    setPayingClosest(true);
-    try {
-      if (closestPayment.kind === 'debt') {
-        await onQuickPayDebt(closestPayment.debt);
-      } else {
-        await onQuickPaySubscription(closestPayment.subscription);
-      }
-    } finally {
-      setPayingClosest(false);
+    if (payingKeys[closestPayment.itemKey]) return;
+    if (closestPayment.kind === 'debt') {
+      await onQuickPayDebt(closestPayment.debt);
+    } else {
+      await onQuickPaySubscription(closestPayment.subscription);
     }
   };
+
+  const isPayingClosest = closestPayment ? Boolean(payingKeys[closestPayment.itemKey]) : false;
 
   const canCoverClosest = closestPayment
     ? metrics.currentBalance >= closestPayment.amount
@@ -334,7 +221,7 @@ export function DashboardView({
         }`}
       >
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <div className="w-8 h-8 rounded-xl bg-purple-600/25 border border-purple-400/30 flex items-center justify-center">
                 <Wallet className="w-4 h-4 text-purple-300" />
@@ -367,7 +254,7 @@ export function DashboardView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">
             <button
               type="button"
               onClick={(e) => {
@@ -375,10 +262,10 @@ export function DashboardView({
                 if (editingBalance) setEditingBalance(false);
                 else openBalanceEditor();
               }}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/45 text-purple-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/45 text-purple-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              Ajustar saldo base
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Ajustar saldo base</span>
             </button>
             <button
               type="button"
@@ -386,7 +273,7 @@ export function DashboardView({
                 e.stopPropagation();
                 onNavigate('debts');
               }}
-              className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-purple-500/35 hover:border-purple-400 hover:bg-purple-600/20 text-zinc-200 transition-colors cursor-pointer"
+              className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-purple-500/35 hover:border-purple-400 hover:bg-purple-600/20 text-zinc-200 transition-colors cursor-pointer tabular-nums truncate"
             >
               Deudas: {formatCOP(metrics.fixedDebtCommitment, false)}
             </button>
@@ -397,7 +284,7 @@ export function DashboardView({
                   e.stopPropagation();
                   onNavigate('subscriptions', { subscriptionsSubTab: 'casa' });
                 }}
-                className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600/15 border border-purple-400/40 hover:border-purple-300 hover:bg-purple-600/25 text-purple-100 transition-colors cursor-pointer"
+                className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600/15 border border-purple-400/40 hover:border-purple-300 hover:bg-purple-600/25 text-purple-100 transition-colors cursor-pointer tabular-nums truncate"
               >
                 Casa y Servicios: {formatCOP(metrics.houseMonthlyTotal, false)}
               </button>
@@ -409,7 +296,7 @@ export function DashboardView({
                   e.stopPropagation();
                   onNavigate('subscriptions', { subscriptionsSubTab: 'conectividad' });
                 }}
-                className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 border border-sky-400/40 hover:border-sky-300 hover:bg-sky-500/25 text-sky-100 transition-colors cursor-pointer"
+                className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 border border-sky-400/40 hover:border-sky-300 hover:bg-sky-500/25 text-sky-100 transition-colors cursor-pointer tabular-nums truncate"
               >
                 Telefonía/Internet: {formatCOP(metrics.connectivityMonthlyTotal, false)}
               </button>
@@ -420,7 +307,7 @@ export function DashboardView({
                 e.stopPropagation();
                 onNavigate('subscriptions', { subscriptionsSubTab: 'suscripciones' });
               }}
-              className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/35 hover:border-fuchsia-400 hover:bg-fuchsia-600/20 text-zinc-200 transition-colors cursor-pointer"
+              className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-[#0b0a12]/80 border border-fuchsia-500/35 hover:border-fuchsia-400 hover:bg-fuchsia-600/20 text-zinc-200 transition-colors cursor-pointer tabular-nums truncate"
             >
               Suscripciones: {formatCOP(metrics.subscriptionsMonthlyTotal, false)}
             </button>
@@ -431,7 +318,7 @@ export function DashboardView({
                   e.stopPropagation();
                   onNavigate('debts', { debtsSubTab: 'me-deben' });
                 }}
-                className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 hover:bg-emerald-500/20 text-emerald-300 transition-colors cursor-pointer tabular-nums"
+                className="min-h-[44px] max-w-full px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 hover:bg-emerald-500/20 text-emerald-300 transition-colors cursor-pointer tabular-nums truncate"
               >
                 Me deben: {formatCOP(metrics.totalOwedToMe)}
               </button>
@@ -564,14 +451,14 @@ export function DashboardView({
 
           <button
             type="button"
-            disabled={payingClosest}
+            disabled={isPayingClosest}
             onClick={(e) => {
               e.stopPropagation();
               void handlePayClosest();
             }}
             className="neon-button self-start md:self-center px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white shrink-0 disabled:opacity-50 cursor-pointer"
           >
-            {payingClosest ? 'Registrando...' : 'Pagar ahora'}
+            {isPayingClosest ? 'Registrando...' : 'Pagar ahora'}
           </button>
         </section>
       ) : (
@@ -932,16 +819,10 @@ export function DashboardView({
 
               <div className="space-y-3">
                 {activeHouseCommitments.map((sub) => {
-                  const paidCount =
-                    paidSubCountThisMonth.get(
-                      getSubscriptionPaymentDescription(sub.name).toLowerCase()
-                    ) ?? 0;
-                  const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-                  const isFullyPaid = paidCount >= expectedPayments;
-                  const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+                  const status = subscriptionStatusById.get(sub.id);
+                  if (!status) return null;
                   const isMulti = isMultiPaymentCycle(sub.billing_cycle);
-                  const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
-                  const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
+                  const lockKey = `casa:${sub.id}`;
 
                   return (
                     <div
@@ -957,28 +838,26 @@ export function DashboardView({
                         </p>
                         <p className="text-xs text-zinc-400 mt-0.5">
                           Día{' '}
-                          <span className="text-zinc-200 font-medium">
-                            {billingInfo.dayOfMonth}
-                          </span>{' '}
-                          ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
+                          <span className="text-zinc-200 font-medium">{status.dayOfMonth}</span> (
+                          {status.daysUntil === 0 ? 'hoy' : `en ${status.daysUntil}d`}) ·{' '}
                           <span className="text-purple-300 font-medium tabular-nums">
-                            {formatCOP(effectiveAmount)}
+                            {formatCOP(status.effectiveAmount)}
                             {isMulti ? ' / pago' : ''}
                           </span>
                         </p>
-                        {promoStatus.isActive && (
+                        {status.promoActive && (
                           <p
                             className={`inline-flex items-center gap-1 text-[10px] font-semibold mt-1 ${
-                              promoStatus.isEndingSoon ? 'text-amber-300' : 'text-emerald-300'
+                              status.promoEndingSoon ? 'text-amber-300' : 'text-emerald-300'
                             }`}
                           >
                             <Tag className="w-2.5 h-2.5 shrink-0" />
-                            Promo hasta {promoStatus.endMonthLabel} · Luego{' '}
+                            Promo hasta {status.promoEndMonthLabel} · Luego{' '}
                             {formatCOP(sub.monthly_amount, false)}
                           </p>
                         )}
                       </div>
-                      {isFullyPaid ? (
+                      {status.isFullyPaid ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Pagado
@@ -986,15 +865,18 @@ export function DashboardView({
                       ) : (
                         <button
                           type="button"
+                          disabled={Boolean(payingKeys[lockKey])}
                           onClick={(e) => {
                             e.stopPropagation();
                             void onQuickPaySubscription(sub);
                           }}
-                          className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-100 border border-purple-400/45 transition-colors shrink-0 cursor-pointer"
+                          className="min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-100 border border-purple-400/45 transition-colors shrink-0 disabled:opacity-45 cursor-pointer"
                         >
-                          {expectedPayments > 1
-                            ? `Pagar (${paidCount}/${expectedPayments})`
-                            : 'Pagar mes'}
+                          {payingKeys[lockKey]
+                            ? 'Pagando...'
+                            : status.expectedPayments > 1
+                              ? `Pagar (${status.paidCount}/${status.expectedPayments})`
+                              : 'Pagar mes'}
                         </button>
                       )}
                     </div>
@@ -1029,16 +911,10 @@ export function DashboardView({
 
               <div className="space-y-3">
                 {activeConnectivityPlans.map((sub) => {
-                  const paidCount =
-                    paidSubCountThisMonth.get(
-                      getSubscriptionPaymentDescription(sub.name).toLowerCase()
-                    ) ?? 0;
-                  const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-                  const isFullyPaid = paidCount >= expectedPayments;
-                  const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+                  const status = subscriptionStatusById.get(sub.id);
+                  if (!status) return null;
                   const isMulti = isMultiPaymentCycle(sub.billing_cycle);
-                  const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
-                  const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
+                  const lockKey = `conectividad:${sub.id}`;
 
                   return (
                     <div
@@ -1054,28 +930,26 @@ export function DashboardView({
                         </p>
                         <p className="text-xs text-zinc-400 mt-0.5">
                           Día{' '}
-                          <span className="text-zinc-200 font-medium">
-                            {billingInfo.dayOfMonth}
-                          </span>{' '}
-                          ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
+                          <span className="text-zinc-200 font-medium">{status.dayOfMonth}</span> (
+                          {status.daysUntil === 0 ? 'hoy' : `en ${status.daysUntil}d`}) ·{' '}
                           <span className="text-sky-300 font-medium tabular-nums">
-                            {formatCOP(effectiveAmount)}
+                            {formatCOP(status.effectiveAmount)}
                             {isMulti ? ' / pago' : ''}
                           </span>
                         </p>
-                        {promoStatus.isActive && (
+                        {status.promoActive && (
                           <p
                             className={`inline-flex items-center gap-1 text-[10px] font-semibold mt-1 ${
-                              promoStatus.isEndingSoon ? 'text-amber-300' : 'text-emerald-300'
+                              status.promoEndingSoon ? 'text-amber-300' : 'text-emerald-300'
                             }`}
                           >
                             <Tag className="w-2.5 h-2.5 shrink-0" />
-                            Promo hasta {promoStatus.endMonthLabel} · Luego{' '}
+                            Promo hasta {status.promoEndMonthLabel} · Luego{' '}
                             {formatCOP(sub.monthly_amount, false)}
                           </p>
                         )}
                       </div>
-                      {isFullyPaid ? (
+                      {status.isFullyPaid ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Pagado
@@ -1083,15 +957,18 @@ export function DashboardView({
                       ) : (
                         <button
                           type="button"
+                          disabled={Boolean(payingKeys[lockKey])}
                           onClick={(e) => {
                             e.stopPropagation();
                             void onQuickPaySubscription(sub);
                           }}
-                          className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/35 text-sky-100 border border-sky-400/40 transition-colors shrink-0 cursor-pointer"
+                          className="min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/35 text-sky-100 border border-sky-400/40 transition-colors shrink-0 disabled:opacity-45 cursor-pointer"
                         >
-                          {expectedPayments > 1
-                            ? `Pagar (${paidCount}/${expectedPayments})`
-                            : 'Pagar mes'}
+                          {payingKeys[lockKey]
+                            ? 'Pagando...'
+                            : status.expectedPayments > 1
+                              ? `Pagar (${status.paidCount}/${status.expectedPayments})`
+                              : 'Pagar mes'}
                         </button>
                       )}
                     </div>
@@ -1133,7 +1010,8 @@ export function DashboardView({
           ) : (
             <div className="space-y-3">
               {activeDebts.slice(0, 4).map((debt) => {
-                const isPaidThisMonth = paidDebtIdsThisMonth.has(debt.id);
+                const isPaidThisMonth = paidDebtIds.has(debt.id);
+                const lockKey = `debt:${debt.id}`;
                 const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
                 const paidDebtAmount = Math.max(0, debt.total_amount - debt.remaining_amount);
                 const debtProgress =
@@ -1170,13 +1048,14 @@ export function DashboardView({
                       ) : (
                         <button
                           type="button"
+                          disabled={Boolean(payingKeys[lockKey])}
                           onClick={(e) => {
                             e.stopPropagation();
                             void onQuickPayDebt(debt);
                           }}
-                          className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 cursor-pointer"
+                          className="min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 transition-colors shrink-0 disabled:opacity-45 cursor-pointer"
                         >
-                          Pagar cuota
+                          {payingKeys[lockKey] ? 'Pagando...' : 'Pagar cuota'}
                         </button>
                       )}
                     </div>
@@ -1238,16 +1117,10 @@ export function DashboardView({
           ) : (
             <div className="space-y-3">
               {activeDiscretionarySubs.slice(0, 4).map((sub) => {
-                const paidCount =
-                  paidSubCountThisMonth.get(
-                    getSubscriptionPaymentDescription(sub.name).toLowerCase()
-                  ) ?? 0;
-                const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-                const isFullyPaid = paidCount >= expectedPayments;
-                const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+                const status = subscriptionStatusById.get(sub.id);
+                if (!status) return null;
                 const isMulti = isMultiPaymentCycle(sub.billing_cycle);
-                const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
-                const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
+                const lockKey = `suscripciones:${sub.id}`;
 
                 return (
                   <div
@@ -1260,27 +1133,26 @@ export function DashboardView({
                         <span className="text-xs font-normal text-zinc-400">· {sub.category}</span>
                       </p>
                       <p className="text-xs text-zinc-400 mt-0.5">
-                        Día{' '}
-                        <span className="text-zinc-200 font-medium">{billingInfo.dayOfMonth}</span>{' '}
-                        ({billingInfo.daysUntil === 0 ? 'hoy' : `en ${billingInfo.daysUntil}d`}) ·{' '}
+                        Día <span className="text-zinc-200 font-medium">{status.dayOfMonth}</span> (
+                        {status.daysUntil === 0 ? 'hoy' : `en ${status.daysUntil}d`}) ·{' '}
                         <span className="text-fuchsia-300 font-medium tabular-nums">
-                          {formatCOP(effectiveAmount)}
+                          {formatCOP(status.effectiveAmount)}
                           {isMulti ? ' / pago' : ''}
                         </span>
                       </p>
-                      {promoStatus.isActive && (
+                      {status.promoActive && (
                         <p
                           className={`inline-flex items-center gap-1 text-[10px] font-semibold mt-1 ${
-                            promoStatus.isEndingSoon ? 'text-amber-300' : 'text-emerald-300'
+                            status.promoEndingSoon ? 'text-amber-300' : 'text-emerald-300'
                           }`}
                         >
                           <Tag className="w-2.5 h-2.5 shrink-0" />
-                          Promo hasta {promoStatus.endMonthLabel} · Luego{' '}
+                          Promo hasta {status.promoEndMonthLabel} · Luego{' '}
                           {formatCOP(sub.monthly_amount, false)}
                         </p>
                       )}
                     </div>
-                    {isFullyPaid ? (
+                    {status.isFullyPaid ? (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg shrink-0">
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         Pagada
@@ -1288,13 +1160,18 @@ export function DashboardView({
                     ) : (
                       <button
                         type="button"
+                        disabled={Boolean(payingKeys[lockKey])}
                         onClick={(e) => {
                           e.stopPropagation();
                           void onQuickPaySubscription(sub);
                         }}
-                        className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-600/20 hover:bg-fuchsia-600/35 text-fuchsia-200 border border-fuchsia-500/40 transition-colors shrink-0 cursor-pointer"
+                        className="min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-600/20 hover:bg-fuchsia-600/35 text-fuchsia-200 border border-fuchsia-500/40 transition-colors shrink-0 disabled:opacity-45 cursor-pointer"
                       >
-                        {expectedPayments > 1 ? `Pagar (${paidCount}/${expectedPayments})` : 'Pagar mes'}
+                        {payingKeys[lockKey]
+                          ? 'Pagando...'
+                          : status.expectedPayments > 1
+                            ? `Pagar (${status.paidCount}/${status.expectedPayments})`
+                            : 'Pagar mes'}
                       </button>
                     )}
                   </div>

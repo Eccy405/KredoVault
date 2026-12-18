@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   ArrowLeftRight,
@@ -20,17 +20,22 @@ import { DebtsView } from './components/DebtsView';
 import { SalaryView } from './components/SalaryView';
 import { SavingsAndGoalsView } from './components/SavingsAndGoalsView';
 import { SubscriptionsView } from './components/SubscriptionsView';
+import { ToastBanner } from './components/ToastBanner';
 import { TransactionsView } from './components/TransactionsView';
 import { useKredoData } from './hooks/useKredoData';
 import { usePwaInstall } from './hooks/usePwaInstall';
-import { getCurrentMonthKey } from './lib/format';
+import { formatCOP, getCurrentMonthKey } from './lib/format';
 import { buildUrlForTab, parseCurrentRoute } from './lib/routes';
 import { supabase } from './lib/supabase';
 import type {
   ActiveTab,
   DebtsSubTab,
+  KvDebt,
+  KvSubscription,
   NavigateOptions,
   SubscriptionsSubTab,
+  ToastMessage,
+  ToastVariant,
   TransactionFilterOptions,
 } from './types/database';
 
@@ -66,7 +71,28 @@ export default function App() {
   const [usernameDraft, setUsernameDraft] = useState('');
   const [savingUsername, setSavingUsername] = useState(false);
   const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const { canInstall, promptInstall } = usePwaInstall();
+
+  const showToast = useCallback((text: string, variant: ToastVariant = 'success') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ id: Date.now(), text, variant });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Normaliza '/' o rutas desconocidas a '/dashboard' sin agregar entrada extra al historial
   // y sincroniza el estado al usar los botones Atrás/Adelante del navegador (popstate).
@@ -230,6 +256,8 @@ export default function App() {
     savingsGoals,
     salaryConfig,
     metrics,
+    periodPaymentSummary,
+    payingKeys,
     loading,
     error,
     refresh,
@@ -258,6 +286,36 @@ export default function App() {
     userId,
     selectedMonth,
   });
+
+  const handleQuickPayDebtWithToast = useCallback(
+    async (debt: KvDebt) => {
+      try {
+        const res = await payDebtInstallment(debt);
+        if (res) {
+          showToast(`Pago registrado: ${debt.name} (${formatCOP(res.amount)})`, 'success');
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Error de red o permisos RLS';
+        showToast(`No se pudo pagar ${debt.name}. Cambio revertido: ${detail}`, 'error');
+      }
+    },
+    [payDebtInstallment, showToast]
+  );
+
+  const handleQuickPaySubWithToast = useCallback(
+    async (sub: KvSubscription) => {
+      try {
+        const res = await paySubscription(sub);
+        if (res) {
+          showToast(`Pago registrado: ${sub.name} (${formatCOP(res.amount)})`, 'success');
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Error de red o permisos RLS';
+        showToast(`No se pudo pagar ${sub.name}. Cambio revertido: ${detail}`, 'error');
+      }
+    },
+    [paySubscription, showToast]
+  );
 
   const handleSignOut = async () => {
     if (supabase) {
@@ -457,19 +515,16 @@ export default function App() {
             {activeTab === 'dashboard' && (
               <DashboardView
                 metrics={metrics}
+                periodPaymentSummary={periodPaymentSummary}
+                payingKeys={payingKeys}
                 debts={debts}
                 subscriptions={subscriptions}
-                transactions={transactions}
                 savingsGoals={savingsGoals}
                 salaryConfig={salaryConfig}
                 onNavigate={handleNavigate}
                 onUpdateInitialBalance={updateInitialBalance}
-                onQuickPayDebt={async (debt) => {
-                  await payDebtInstallment(debt);
-                }}
-                onQuickPaySubscription={async (sub) => {
-                  await paySubscription(sub);
-                }}
+                onQuickPayDebt={handleQuickPayDebtWithToast}
+                onQuickPaySubscription={handleQuickPaySubWithToast}
               />
             )}
 
@@ -477,13 +532,14 @@ export default function App() {
               <DebtsView
                 debts={debts}
                 loansGiven={loansGiven}
-                transactions={transactions}
+                paidDebtIds={periodPaymentSummary.paidDebtIds}
+                payingKeys={payingKeys}
                 selectedMonth={selectedMonth}
                 activeSubTab={debtsSubTab}
                 onSubTabChange={(subTab) => handleNavigate('debts', { debtsSubTab: subTab })}
                 onAddDebt={addDebt}
                 onEditDebt={editDebt}
-                onPayInstallment={(debt) => payDebtInstallment(debt)}
+                onPayInstallment={handleQuickPayDebtWithToast}
                 onDeleteDebt={removeDebt}
                 onAddLoanGiven={addLoanGiven}
                 onRecordLoanRepayment={recordLoanRepayment}
@@ -494,9 +550,8 @@ export default function App() {
             {activeTab === 'subscriptions' && (
               <SubscriptionsView
                 subscriptions={subscriptions}
-                transactions={transactions}
-                salaryConfig={salaryConfig}
-                selectedMonth={selectedMonth}
+                subscriptionStatusById={periodPaymentSummary.subscriptionStatusById}
+                payingKeys={payingKeys}
                 activeSubTab={subscriptionsSubTab}
                 onSubTabChange={(subTab) =>
                   handleNavigate('subscriptions', { subscriptionsSubTab: subTab })
@@ -504,7 +559,7 @@ export default function App() {
                 onAddSubscription={addSubscription}
                 onEditSubscription={editSubscription}
                 onToggleActive={toggleSubscriptionActive}
-                onPaySubscription={paySubscription}
+                onPaySubscription={handleQuickPaySubWithToast}
                 onDeleteSubscription={removeSubscription}
               />
             )}
@@ -573,6 +628,8 @@ export default function App() {
           })}
         </div>
       </nav>
+
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
       {/* Edit Username Modal */}
       {editingUsername && (

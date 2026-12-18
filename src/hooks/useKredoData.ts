@@ -18,20 +18,26 @@ import {
   upsertKvSalaryConfig,
   upsertKvUserBalances,
 } from '../lib/storage';
-import { getCurrentMonthKey, getTodayISO } from '../lib/format';
+import { getCurrentMonthKey, getDaysUntilBillingDay, getTodayISO } from '../lib/format';
 import {
   calculateMonthlySalaryPayments,
   type ScheduledSalaryPayment,
 } from '../lib/salary';
 import {
+  getBillingCycleLabel,
   getEffectiveSubscriptionAmount,
+  getNextSubscriptionBillingInfo,
   getPaymentsPerMonth,
   getReferenceDateForMonth,
+  getSubscriptionAnnualTotal,
   getSubscriptionGroup,
+  getSubscriptionMonthlyTotal,
+  getSubscriptionPromoStatus,
   isDebtInGracePeriod,
 } from '../lib/subscriptions';
 import {
   SUBSCRIPTION_CATEGORIES,
+  type ClosestPendingPayment,
   type KvDebt,
   type KvLoanGiven,
   type KvSalaryConfig,
@@ -45,6 +51,8 @@ import {
   type NewKvSavingsGoalInput,
   type NewKvSubscriptionInput,
   type NewKvTransactionInput,
+  type PeriodPaymentSummary,
+  type SubscriptionPeriodStatus,
   type UpsertKvSalaryConfigInput,
 } from '../types/database';
 
@@ -69,8 +77,10 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
   const [userBalances, setUserBalances] = useState<KvUserBalances | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [payingKeys, setPayingKeys] = useState<Record<string, boolean>>({});
 
   const autoRegisteredRef = useRef<Set<string>>(new Set());
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
     if (!userId) {
@@ -302,37 +312,98 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     async (debt: KvDebt, customAmount?: number) => {
       if (!userId || debt.status === 'paid' || debt.remaining_amount <= 0) return;
 
+      const lockKey = `debt:${debt.id}`;
+      if (inFlightKeysRef.current.has(lockKey)) return;
+
       const requestedAmount =
         customAmount && customAmount > 0 ? customAmount : debt.monthly_payment;
       const effectiveAmount = Math.min(requestedAmount, debt.remaining_amount);
-
       if (effectiveAmount <= 0) return;
 
       const nextRemaining = Math.max(0, debt.remaining_amount - effectiveAmount);
       const nextPaidInstallments = debt.paid_installments + 1;
-      const nextStatus = nextRemaining <= 0 ? 'paid' : 'active';
+      const nextStatus: 'active' | 'paid' = nextRemaining <= 0 ? 'paid' : 'active';
+      const todayISO = getTodayISO();
+      const txDescription = `Cuota #${nextPaidInstallments} - ${debt.name} (${debt.creditor})`;
+      const tempTxId = `optimistic-debt-${debt.id}-${Date.now()}`;
 
-      const updatedDebt = await updateKvDebt(debt.id, {
+      const prevDebtSnapshot = debt;
+      const optimisticDebt: KvDebt = {
+        ...debt,
         remaining_amount: nextRemaining,
         paid_installments: nextPaidInstallments,
         status: nextStatus,
-      });
-
-      const createdTx = await createKvTransaction({
+      };
+      const optimisticTx: KvTransaction = {
+        id: tempTxId,
+        user_id: userId,
         type: 'expense',
         category: 'Deudas',
         amount: effectiveAmount,
-        description: `Cuota #${nextPaidInstallments} - ${debt.name} (${debt.creditor})`,
-        date: getTodayISO(),
+        description: txDescription,
+        date: todayISO,
         debt_id: debt.id,
-      });
+        created_at: new Date().toISOString(),
+      };
 
-      setDebts((prev) => prev.map((d) => (d.id === debt.id ? updatedDebt : d)));
+      // Bloqueo por clave kind:id y actualización optimista inmediata
+      inFlightKeysRef.current.add(lockKey);
+      setPayingKeys((prev) => ({ ...prev, [lockKey]: true }));
+      setDebts((prev) => prev.map((d) => (d.id === debt.id ? optimisticDebt : d)));
       setTransactions((prev) =>
-        [createdTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+        [optimisticTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
       );
 
-      return { updatedDebt, createdTx };
+      let debtUpdatedInDb = false;
+      try {
+        const updatedDebt = await updateKvDebt(debt.id, {
+          remaining_amount: nextRemaining,
+          paid_installments: nextPaidInstallments,
+          status: nextStatus,
+        });
+        debtUpdatedInDb = true;
+
+        const createdTx = await createKvTransaction({
+          type: 'expense',
+          category: 'Deudas',
+          amount: effectiveAmount,
+          description: txDescription,
+          date: todayISO,
+          debt_id: debt.id,
+        });
+
+        setDebts((prev) => prev.map((d) => (d.id === debt.id ? updatedDebt : d)));
+        setTransactions((prev) =>
+          prev
+            .map((t) => (t.id === tempTxId ? createdTx : t))
+            .sort((a, b) => b.date.localeCompare(a.date))
+        );
+
+        return { updatedDebt, createdTx, amount: effectiveAmount };
+      } catch (err) {
+        // Reversión completa si falla Supabase (incluyendo rollback en BD si falló el 2º paso)
+        if (debtUpdatedInDb) {
+          try {
+            await updateKvDebt(debt.id, {
+              remaining_amount: prevDebtSnapshot.remaining_amount,
+              paid_installments: prevDebtSnapshot.paid_installments,
+              status: prevDebtSnapshot.status,
+            });
+          } catch {
+            // Si falla el rollback remoto, al menos restauramos estado local y reportamos error
+          }
+        }
+        setDebts((prev) => prev.map((d) => (d.id === debt.id ? prevDebtSnapshot : d)));
+        setTransactions((prev) => prev.filter((t) => t.id !== tempTxId));
+        throw err;
+      } finally {
+        inFlightKeysRef.current.delete(lockKey);
+        setPayingKeys((prev) => {
+          const next = { ...prev };
+          delete next[lockKey];
+          return next;
+        });
+      }
     },
     [userId]
   );
@@ -472,23 +543,63 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     async (subscription: KvSubscription) => {
       if (!userId || !subscription.is_active) return;
 
+      const group = getSubscriptionGroup(subscription.category);
+      const lockKey = `${group}:${subscription.id}`;
+      if (inFlightKeysRef.current.has(lockKey)) return;
+
       const todayISO = getTodayISO();
       const effectiveAmount = getEffectiveSubscriptionAmount(subscription, todayISO);
+      const txDescription = getSubscriptionPaymentDescription(subscription.name);
+      const tempTxId = `optimistic-sub-${subscription.id}-${Date.now()}`;
 
-      const createdTx = await createKvTransaction({
+      const optimisticTx: KvTransaction = {
+        id: tempTxId,
+        user_id: userId,
         type: 'expense',
         category: subscription.category,
         amount: effectiveAmount,
-        description: getSubscriptionPaymentDescription(subscription.name),
+        description: txDescription,
         date: todayISO,
         debt_id: null,
-      });
+        created_at: new Date().toISOString(),
+      };
 
+      // Bloqueo por clave kind:id y actualización optimista inmediata
+      inFlightKeysRef.current.add(lockKey);
+      setPayingKeys((prev) => ({ ...prev, [lockKey]: true }));
       setTransactions((prev) =>
-        [createdTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+        [optimisticTx, ...prev].sort((a, b) => b.date.localeCompare(a.date))
       );
 
-      return createdTx;
+      try {
+        const createdTx = await createKvTransaction({
+          type: 'expense',
+          category: subscription.category,
+          amount: effectiveAmount,
+          description: txDescription,
+          date: todayISO,
+          debt_id: null,
+        });
+
+        setTransactions((prev) =>
+          prev
+            .map((t) => (t.id === tempTxId ? createdTx : t))
+            .sort((a, b) => b.date.localeCompare(a.date))
+        );
+
+        return { createdTx, amount: effectiveAmount };
+      } catch (err) {
+        // Reversión optimista si falla Supabase
+        setTransactions((prev) => prev.filter((t) => t.id !== tempTxId));
+        throw err;
+      } finally {
+        inFlightKeysRef.current.delete(lockKey);
+        setPayingKeys((prev) => {
+          const next = { ...prev };
+          delete next[lockKey];
+          return next;
+        });
+      }
     },
     [userId]
   );
@@ -587,6 +698,103 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     [userId]
   );
 
+  // Fuente única de verdad para pagos del periodo activo (sincroniza Dashboard, Mensualidades y Deudas)
+  const periodPaymentSummary: PeriodPaymentSummary = useMemo(() => {
+    const monthRefDate = getReferenceDateForMonth(selectedMonth);
+    const monthTx = transactions.filter((tx) => tx.date.startsWith(selectedMonth));
+
+    const paidDebtIds = new Set(
+      monthTx.filter((tx) => tx.debt_id).map((tx) => tx.debt_id as string)
+    );
+
+    const paidCountBySubDesc = new Map<string, number>();
+    for (const tx of monthTx) {
+      if (tx.type !== 'expense') continue;
+      const key = (tx.description ?? '').trim().toLowerCase();
+      paidCountBySubDesc.set(key, (paidCountBySubDesc.get(key) ?? 0) + 1);
+    }
+
+    const subscriptionStatusById = new Map<string, SubscriptionPeriodStatus>();
+    const candidates: ClosestPendingPayment[] = [];
+
+    for (const sub of subscriptions) {
+      const paidCount =
+        paidCountBySubDesc.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ?? 0;
+      const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
+      const isFullyPaid = paidCount >= expectedPayments;
+      const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
+      const monthlyEquivalent = getSubscriptionMonthlyTotal(sub, salaryConfig, monthRefDate);
+      const annualEquivalent = getSubscriptionAnnualTotal(sub, salaryConfig, monthRefDate);
+      const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
+      const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
+
+      subscriptionStatusById.set(sub.id, {
+        paidCount,
+        expectedPayments,
+        isFullyPaid,
+        effectiveAmount,
+        monthlyEquivalent,
+        annualEquivalent,
+        daysUntil: billingInfo.daysUntil,
+        dayOfMonth: billingInfo.dayOfMonth,
+        nextDateISO: billingInfo.nextDateISO,
+        scheduleLabel: billingInfo.scheduleLabel,
+        promoActive: promoStatus.isActive,
+        promoDaysRemaining: promoStatus.daysRemaining,
+        promoEndingSoon: promoStatus.isEndingSoon,
+        promoEndMonthLabel: promoStatus.endMonthLabel,
+      });
+
+      if (sub.is_active && !isFullyPaid) {
+        const group = getSubscriptionGroup(sub.category);
+        candidates.push({
+          itemKey: `${group}:${sub.id}`,
+          kind: group,
+          id: sub.id,
+          name: sub.name,
+          subtitle: `${sub.category} · ${getBillingCycleLabel(sub.billing_cycle)}`,
+          amount: effectiveAmount,
+          dayOfMonth: billingInfo.dayOfMonth,
+          daysUntil: billingInfo.daysUntil,
+          subscription: sub,
+        });
+      }
+    }
+
+    for (const debt of debts) {
+      if (debt.status !== 'active' || debt.remaining_amount <= 0) continue;
+      if (isDebtInGracePeriod(debt, selectedMonth)) continue;
+      if (paidDebtIds.has(debt.id)) continue;
+      const dueAmount = Math.min(debt.monthly_payment, debt.remaining_amount);
+      if (dueAmount <= 0) continue;
+
+      candidates.push({
+        itemKey: `debt:${debt.id}`,
+        kind: 'debt',
+        id: debt.id,
+        name: debt.name,
+        subtitle: debt.creditor,
+        amount: dueAmount,
+        dayOfMonth: debt.due_day,
+        daysUntil: getDaysUntilBillingDay(debt.due_day),
+        debt,
+      });
+    }
+
+    candidates.sort((a, b) => {
+      if (a.daysUntil !== b.daysUntil) return a.daysUntil - b.daysUntil;
+      return b.amount - a.amount;
+    });
+
+    return {
+      monthKey: selectedMonth,
+      monthRefDate,
+      paidDebtIds,
+      subscriptionStatusById,
+      closestPendingPayment: candidates[0] ?? null,
+    };
+  }, [transactions, debts, subscriptions, salaryConfig, selectedMonth]);
+
   const metrics: MonthlyCashflowMetrics = useMemo(() => {
     const initialBalance = userBalances?.initial_balance ?? 0;
     const savingsBalance = userBalances?.savings_balance ?? 0;
@@ -619,20 +827,16 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       .filter((tx) => tx.type === 'expense' && !isDebtTx(tx) && !isSubscriptionTx(tx))
       .reduce((acc, tx) => acc + tx.amount, 0);
 
-    // 1. Obligación en Deudas (kv_debts)
+    // 1. Obligación en Deudas (kv_debts) usando el resumen centralizado
     const paidDebtThisMonth = monthTx
       .filter(isDebtTx)
       .reduce((acc, tx) => acc + tx.amount, 0);
-
-    const paidDebtIdsThisMonth = new Set(
-      monthTx.filter((tx) => tx.debt_id).map((tx) => tx.debt_id as string)
-    );
 
     const remainingPlannedDebts = debts.reduce((acc, debt) => {
       const isActive = debt.status === 'active' && debt.remaining_amount > 0;
       if (!isActive) return acc;
       if (isDebtInGracePeriod(debt, selectedMonth)) return acc;
-      if (paidDebtIdsThisMonth.has(debt.id)) return acc;
+      if (periodPaymentSummary.paidDebtIds.has(debt.id)) return acc;
       return acc + Math.min(debt.monthly_payment, debt.remaining_amount);
     }, 0);
 
@@ -649,27 +853,17 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       return acc + loan.remaining_amount;
     }, 0);
 
-    // 2. Separación en 3 grupos sobre kv_subscriptions: 'casa', 'conectividad', 'suscripciones'
+    // 2. Separación en 3 grupos sobre kv_subscriptions usando el resumen centralizado
     const monthSubscriptionTxs = monthTx.filter(isSubscriptionTx);
-
-    const paidCountBySubDesc = new Map<string, number>();
-    for (const tx of monthSubscriptionTxs) {
-      const key = (tx.description ?? '').trim().toLowerCase();
-      paidCountBySubDesc.set(key, (paidCountBySubDesc.get(key) ?? 0) + 1);
-    }
-
-    const monthRefDate = getReferenceDateForMonth(selectedMonth);
 
     const computeGroupPending = (group: 'casa' | 'conectividad' | 'suscripciones') =>
       subscriptions
         .filter((sub) => sub.is_active && getSubscriptionGroup(sub.category) === group)
         .reduce((acc, sub) => {
-          const expectedDesc = getSubscriptionPaymentDescription(sub.name).toLowerCase();
-          const paidCount = paidCountBySubDesc.get(expectedDesc) ?? 0;
-          const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-          const remainingPayments = Math.max(0, expectedPayments - paidCount);
-          const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
-          return acc + remainingPayments * effectiveAmount;
+          const status = periodPaymentSummary.subscriptionStatusById.get(sub.id);
+          if (!status) return acc;
+          const remainingPayments = Math.max(0, status.expectedPayments - status.paidCount);
+          return acc + remainingPayments * status.effectiveAmount;
         }, 0);
 
     const computeGroupPaid = (group: 'casa' | 'conectividad' | 'suscripciones') =>
@@ -762,7 +956,15 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
       totalExpensesPendingThisMonth,
       categoryBreakdown,
     };
-  }, [transactions, debts, loansGiven, subscriptions, userBalances, salaryConfig, selectedMonth]);
+  }, [
+    transactions,
+    debts,
+    loansGiven,
+    subscriptions,
+    userBalances,
+    periodPaymentSummary,
+    selectedMonth,
+  ]);
 
   return {
     transactions,
@@ -773,6 +975,8 @@ export function useKredoData({ userId, selectedMonth }: UseKredoDataParams) {
     salaryConfig,
     userBalances,
     metrics,
+    periodPaymentSummary,
+    payingKeys,
     loading,
     error,
     refresh,

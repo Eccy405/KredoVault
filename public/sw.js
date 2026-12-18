@@ -1,5 +1,5 @@
-// KredoVault Service Worker (Network-First, Supabase-safe)
-const CACHE_NAME = 'kredovault-shell-v1';
+// EccyPlan Service Worker (Network-First, Supabase-safe)
+const CACHE_NAME = 'eccyplan-shell-v2';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -35,11 +35,13 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // NUNCA cachear peticiones a Supabase, APIs externas ni endpoints de auth
+  // NUNCA cachear peticiones a Supabase, APIs externas ni endpoints de auth/rest/realtime
   if (
-    url.hostname.includes('supabase.co') ||
+    url.hostname === 'supabase.co' ||
+    url.hostname.endsWith('.supabase.co') ||
     url.pathname.includes('/auth/') ||
     url.pathname.includes('/rest/') ||
+    url.pathname.includes('/realtime/') ||
     url.origin !== self.location.origin
   ) {
     return;

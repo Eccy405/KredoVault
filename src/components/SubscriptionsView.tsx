@@ -19,32 +19,23 @@ import { formatCOP, formatShortDate, parseCOPInput } from '../lib/format';
 import {
   addMonthsToTodayISO,
   getBillingCycleLabel,
-  getEffectiveSubscriptionAmount,
-  getNextSubscriptionBillingInfo,
   getPaymentsPerMonth,
-  getReferenceDateForMonth,
-  getSubscriptionAnnualTotal,
   getSubscriptionGroup,
-  getSubscriptionMonthlyTotal,
-  getSubscriptionPromoStatus,
   isMultiPaymentCycle,
 } from '../lib/subscriptions';
-import { getSubscriptionPaymentDescription } from '../hooks/useKredoData';
 import type {
   BillingCycle,
-  KvSalaryConfig,
   KvSubscription,
-  KvTransaction,
   NewKvSubscriptionInput,
   SubscriptionCategory,
+  SubscriptionPeriodStatus,
   SubscriptionsSubTab,
 } from '../types/database';
 
 interface SubscriptionsViewProps {
   subscriptions: KvSubscription[];
-  transactions: KvTransaction[];
-  salaryConfig: KvSalaryConfig | null;
-  selectedMonth: string;
+  subscriptionStatusById: Map<string, SubscriptionPeriodStatus>;
+  payingKeys: Record<string, boolean>;
   activeSubTab: SubscriptionsSubTab;
   onSubTabChange: (subTab: SubscriptionsSubTab) => void;
   onAddSubscription: (input: NewKvSubscriptionInput) => Promise<unknown>;
@@ -71,9 +62,8 @@ interface SubscriptionsViewProps {
 
 export function SubscriptionsView({
   subscriptions,
-  transactions,
-  salaryConfig,
-  selectedMonth,
+  subscriptionStatusById,
+  payingKeys,
   activeSubTab,
   onSubTabChange,
   onAddSubscription,
@@ -93,7 +83,6 @@ export function SubscriptionsView({
   const [promoAmountInput, setPromoAmountInput] = useState('');
   const [promoEndDate, setPromoEndDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [payingId, setPayingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -126,55 +115,40 @@ export function SubscriptionsView({
     [groupedLists]
   );
 
-  const monthRefDate = useMemo(
-    () => getReferenceDateForMonth(selectedMonth),
-    [selectedMonth]
-  );
-
   const totalMonthlyActive = useMemo(
     () =>
       visibleActive.reduce(
-        (acc, s) => acc + getSubscriptionMonthlyTotal(s, salaryConfig, monthRefDate),
+        (acc, s) => acc + (subscriptionStatusById.get(s.id)?.monthlyEquivalent ?? s.monthly_amount),
         0
       ),
-    [visibleActive, salaryConfig, monthRefDate]
+    [visibleActive, subscriptionStatusById]
   );
 
   const yearlyProjection = useMemo(
     () =>
       visibleActive.reduce(
-        (acc, s) => acc + getSubscriptionAnnualTotal(s, salaryConfig, monthRefDate),
+        (acc, s) =>
+          acc + (subscriptionStatusById.get(s.id)?.annualEquivalent ?? s.monthly_amount * 12),
         0
       ),
-    [visibleActive, salaryConfig, monthRefDate]
+    [visibleActive, subscriptionStatusById]
   );
-
-  const paidCountBySubDesc = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const tx of transactions) {
-      if (tx.type !== 'expense' || !tx.date.startsWith(selectedMonth)) continue;
-      const key = (tx.description ?? '').trim().toLowerCase();
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return counts;
-  }, [transactions, selectedMonth]);
 
   const houseMonthPaymentsStats = useMemo(() => {
     let paid = 0;
     let expected = 0;
     for (const sub of groupedLists.casa) {
       if (!sub.is_active) continue;
-      const exp = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-      const done =
-        paidCountBySubDesc.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ?? 0;
-      expected += exp;
-      paid += Math.min(done, exp);
+      const st = subscriptionStatusById.get(sub.id);
+      if (!st) continue;
+      expected += st.expectedPayments;
+      paid += Math.min(st.paidCount, st.expectedPayments);
     }
     return { paid, expected };
-  }, [groupedLists.casa, salaryConfig, paidCountBySubDesc]);
+  }, [groupedLists.casa, subscriptionStatusById]);
 
   const isFormMultiPayment = isMultiPaymentCycle(billingCycle);
-  const formPaymentsPerMonth = getPaymentsPerMonth(billingCycle, salaryConfig);
+  const formPaymentsPerMonth = getPaymentsPerMonth(billingCycle);
   const parsedFormAmount = parseCOPInput(monthlyAmountInput);
 
   const getDefaultsForTab = (
@@ -311,19 +285,7 @@ export function SubscriptionsView({
 
   const handlePay = async (sub: KvSubscription) => {
     setErrorMsg(null);
-    setPayingId(sub.id);
-    try {
-      const effectiveAmount = getEffectiveSubscriptionAmount(sub);
-      await onPaySubscription(sub);
-      setFeedback(
-        `Pago de ${sub.name} (${formatCOP(effectiveAmount)}) registrado en Movimientos bajo "${sub.category}".`
-      );
-      setTimeout(() => setFeedback(null), 4500);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago.');
-    } finally {
-      setPayingId(null);
-    }
+    await onPaySubscription(sub);
   };
 
   const headerMeta = {
@@ -724,27 +686,35 @@ export function SubscriptionsView({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {visibleList.map((sub) => {
-            const billingInfo = getNextSubscriptionBillingInfo(sub, salaryConfig);
-            const expectedPayments = getPaymentsPerMonth(sub.billing_cycle, salaryConfig);
-            const paidCount =
-              paidCountBySubDesc.get(getSubscriptionPaymentDescription(sub.name).toLowerCase()) ??
-              0;
-            const isFullyPaid = paidCount >= expectedPayments;
+            const status = subscriptionStatusById.get(sub.id);
+            if (!status) return null;
+            const {
+              paidCount,
+              expectedPayments,
+              isFullyPaid,
+              effectiveAmount,
+              monthlyEquivalent,
+              annualEquivalent,
+              daysUntil,
+              nextDateISO,
+              scheduleLabel,
+              promoActive,
+              promoDaysRemaining,
+              promoEndingSoon,
+              promoEndMonthLabel,
+            } = status;
             const isMulti = isMultiPaymentCycle(sub.billing_cycle);
-            const effectiveAmount = getEffectiveSubscriptionAmount(sub, monthRefDate);
-            const promoStatus = getSubscriptionPromoStatus(sub, monthRefDate);
-            const monthlyEquivalent = getSubscriptionMonthlyTotal(sub, salaryConfig, monthRefDate);
-            const annualEquivalent = getSubscriptionAnnualTotal(sub, salaryConfig, monthRefDate);
+            const group = getSubscriptionGroup(sub.category);
+            const isPayingThis = Boolean(payingKeys[`${group}:${sub.id}`]);
 
             const countdownLabel =
-              billingInfo.daysUntil === 0
+              daysUntil === 0
                 ? 'Cobra hoy'
-                : billingInfo.daysUntil === 1
+                : daysUntil === 1
                   ? 'Cobra mañana'
-                  : `Faltan ${billingInfo.daysUntil} días`;
+                  : `Faltan ${daysUntil} días`;
 
-            const countdownUrgent = sub.is_active && billingInfo.daysUntil <= 5;
-            const group = getSubscriptionGroup(sub.category);
+            const countdownUrgent = sub.is_active && daysUntil <= 5;
             const isCombo = sub.category === 'Combo Celular + Internet/TV';
 
             return (
@@ -815,21 +785,19 @@ export function SubscriptionsView({
                         </span>
                       </div>
 
-                      {promoStatus.isActive && (
+                      {promoActive && (
                         <div
                           className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg border ${
-                            promoStatus.isEndingSoon
+                            promoEndingSoon
                               ? 'bg-amber-500/15 border-amber-400/45 text-amber-200'
                               : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                           }`}
                         >
                           <Tag className="w-3 h-3 shrink-0" />
                           <span>
-                            Promo hasta {promoStatus.endMonthLabel} · Luego{' '}
+                            Promo hasta {promoEndMonthLabel} · Luego{' '}
                             {formatCOP(sub.monthly_amount, false)}
-                            {promoStatus.isEndingSoon
-                              ? ` (${promoStatus.daysRemaining}d)`
-                              : ''}
+                            {promoEndingSoon ? ` (${promoDaysRemaining}d)` : ''}
                           </span>
                         </div>
                       )}
@@ -903,7 +871,7 @@ export function SubscriptionsView({
                       </p>
                       {sub.is_active && (
                         <p className="text-[11px] text-zinc-500 mt-0.5">
-                          {formatShortDate(billingInfo.nextDateISO)}
+                          {formatShortDate(nextDateISO)}
                         </p>
                       )}
                     </div>
@@ -912,7 +880,7 @@ export function SubscriptionsView({
                   <div className="flex items-center justify-between gap-2 text-xs text-zinc-400 flex-wrap">
                     <span className="inline-flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                      <strong className="text-zinc-200">{billingInfo.scheduleLabel}</strong>
+                      <strong className="text-zinc-200">{scheduleLabel}</strong>
                     </span>
                     <span className="tabular-nums">
                       Al año:{' '}
@@ -927,15 +895,15 @@ export function SubscriptionsView({
                 {sub.is_active ? (
                   <button
                     type="button"
-                    disabled={payingId === sub.id}
+                    disabled={isPayingThis}
                     onClick={() => void handlePay(sub)}
                     className="neon-button w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 cursor-pointer"
                   >
-                    {payingId === sub.id
+                    {isPayingThis
                       ? 'Registrando pago...'
                       : isMulti
                         ? `Registrar Pago (${formatCOP(effectiveAmount, false)})`
-                        : promoStatus.isActive
+                        : promoActive
                           ? `Registrar Pago Promo (${formatCOP(effectiveAmount, false)})`
                           : 'Registrar Pago del Mes'}
                   </button>

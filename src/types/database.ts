@@ -279,3 +279,60 @@ export type ActiveTab =
   | 'salary'
   | 'transactions'
   | 'savings';
+
+export interface SubscriptionPeriodStatus {
+  paidCount: number;
+  expectedPayments: number;
+  isFullyPaid: boolean;
+  effectiveAmount: number;
+  monthlyEquivalent: number;
+  annualEquivalent: number;
+  daysUntil: number;
+  dayOfMonth: number;
+  nextDateISO: string;
+  scheduleLabel: string;
+  promoActive: boolean;
+  promoDaysRemaining: number;
+  promoEndingSoon: boolean;
+  promoEndMonthLabel: string;
+}
+
+export type ClosestPendingPayment =
+  | {
+      itemKey: string;
+      kind: SubscriptionGroup;
+      id: string;
+      name: string;
+      subtitle: string;
+      amount: number;
+      dayOfMonth: number;
+      daysUntil: number;
+      subscription: KvSubscription;
+    }
+  | {
+      itemKey: string;
+      kind: 'debt';
+      id: string;
+      name: string;
+      subtitle: string;
+      amount: number;
+      dayOfMonth: number;
+      daysUntil: number;
+      debt: KvDebt;
+    };
+
+export interface PeriodPaymentSummary {
+  monthKey: string;
+  monthRefDate: string;
+  paidDebtIds: Set<string>;
+  subscriptionStatusById: Map<string, SubscriptionPeriodStatus>;
+  closestPendingPayment: ClosestPendingPayment | null;
+}
+
+export type ToastVariant = 'success' | 'error';
+
+export interface ToastMessage {
+  id: number;
+  text: string;
+  variant: ToastVariant;
+}

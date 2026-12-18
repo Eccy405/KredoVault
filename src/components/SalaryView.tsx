@@ -20,10 +20,7 @@ import {
   getTodayISO,
   parseCOPInput,
 } from '../lib/format';
-import {
-  getColombiaHolidayName,
-  getColombiaHolidaysForMonth,
-} from '../lib/colombiaHolidays';
+import { getColombiaHolidaysForMonth } from '../lib/colombiaHolidays';
 import {
   calculateMonthlySalaryPayments,
   calculateSalaryBreakdown,
@@ -355,13 +352,31 @@ export function SalaryView({
     return map;
   }, [calendarMonthPayments]);
 
-  const shiftedNotices = calendarMonthPayments
-    .filter((p) => p.shifted && p.shiftNotice)
-    .map((p) => p.shiftNotice as string);
+  const shiftedNotices = useMemo(
+    () =>
+      calendarMonthPayments
+        .filter((p) => p.shifted && p.shiftNotice)
+        .map((p) => p.shiftNotice as string),
+    [calendarMonthPayments]
+  );
 
   const colombiaHolidaysThisMonth = useMemo(
     () => getColombiaHolidaysForMonth(calendarMonth),
     [calendarMonth]
+  );
+
+  const officialHolidayMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const h of colombiaHolidaysThisMonth) {
+      const existing = map.get(h.date);
+      map.set(h.date, existing ? `${existing} / ${h.name}` : h.name);
+    }
+    return map;
+  }, [colombiaHolidaysThisMonth]);
+
+  const nonWorkingDatesSet = useMemo(
+    () => new Set(nonWorkingDates),
+    [nonWorkingDates]
   );
 
   const todayISO = getTodayISO();
@@ -865,7 +880,7 @@ export function SalaryView({
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 self-start sm:self-auto">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 self-start sm:self-auto max-w-full">
             <button
               type="button"
               onClick={() => setCalendarMonth((m) => shiftMonthKey(m, -1))}
@@ -920,8 +935,8 @@ export function SalaryView({
               return <div key={`blank-${idx}`} className="min-h-[48px] sm:h-16 rounded-xl bg-transparent" />;
             }
 
-            const officialHolidayName = getColombiaHolidayName(cell.iso);
-            const isManualHoliday = nonWorkingDates.includes(cell.iso);
+            const officialHolidayName = officialHolidayMap.get(cell.iso) ?? null;
+            const isManualHoliday = nonWorkingDatesSet.has(cell.iso);
             const isWeekendBlocked =
               (excludeSaturdays && cell.dayOfWeek === 6) ||
               (excludeSundays && cell.dayOfWeek === 0);
