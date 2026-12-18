@@ -88,6 +88,9 @@ export function DashboardView({
   onQuickPaySubscription,
 }: DashboardViewProps) {
   const [editingBalance, setEditingBalance] = useState(false);
+  const [balanceEditMode, setBalanceEditMode] = useState<'exact_current' | 'edit_base'>(
+    'exact_current'
+  );
   const [initialBalanceInput, setInitialBalanceInput] = useState('');
   const [savingBalance, setSavingBalance] = useState(false);
   const [confirmDebtModal, setConfirmDebtModal] = useState<KvDebt | null>(null);
@@ -146,23 +149,47 @@ export function DashboardView({
   const interactiveCardClass =
     'cursor-pointer transition-colors hover:border-purple-500/60 focus:outline-none focus:ring-2 focus:ring-purple-500/50';
 
+  const historyNet = metrics.totalAllTimeIncome - metrics.totalAllTimeExpenses;
+
+  const parseSignedCOP = (raw: string): number => {
+    const cleaned = raw.trim();
+    if (!cleaned) return 0;
+    const isNeg = cleaned.startsWith('-');
+    const numeric = parseCOPInput(cleaned);
+    return isNeg ? -numeric : numeric;
+  };
+
   const openBalanceEditor = () => {
-    setInitialBalanceInput(
-      metrics.initialBalance !== 0 ? String(Math.round(metrics.initialBalance)) : ''
-    );
+    setBalanceEditMode('exact_current');
+    setInitialBalanceInput(String(Math.round(metrics.currentBalance)));
     setEditingBalance(true);
   };
 
+  const handleSwitchBalanceMode = (nextMode: 'exact_current' | 'edit_base') => {
+    setBalanceEditMode(nextMode);
+    if (nextMode === 'exact_current') {
+      setInitialBalanceInput(String(Math.round(metrics.currentBalance)));
+    } else {
+      setInitialBalanceInput(String(Math.round(metrics.initialBalance)));
+    }
+  };
+
+  const parsedBalanceInput = parseSignedCOP(initialBalanceInput);
+  const previewInitialBalance =
+    balanceEditMode === 'exact_current'
+      ? parsedBalanceInput - historyNet
+      : parsedBalanceInput;
+  const previewResultingCurrent =
+    balanceEditMode === 'exact_current'
+      ? parsedBalanceInput
+      : parsedBalanceInput + historyNet;
+  const previewDelta = previewResultingCurrent - metrics.currentBalance;
+
   const handleSaveInitialBalance = async (e: FormEvent) => {
     e.preventDefault();
-    const cleaned = initialBalanceInput.trim();
-    const isNeg = cleaned.startsWith('-');
-    const numeric = parseCOPInput(cleaned);
-    const signedValue = isNeg ? -numeric : numeric;
-
     setSavingBalance(true);
     try {
-      await onUpdateInitialBalance(signedValue);
+      await onUpdateInitialBalance(previewInitialBalance);
       setEditingBalance(false);
     } finally {
       setSavingBalance(false);
@@ -342,61 +369,141 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Inline Initial Balance Editor */}
+        {/* Inline Initial Balance / Exact Current Balance Editor */}
         {editingBalance && (
           <form
             onSubmit={handleSaveInitialBalance}
             onClick={(e) => e.stopPropagation()}
-            className="rounded-xl bg-[#0b0a12]/95 border border-purple-500/35 p-4 space-y-3"
+            className="rounded-xl bg-[#0b0a12]/95 border border-purple-500/40 p-4 space-y-4"
           >
-            <div>
-              <p className="text-xs font-semibold text-purple-200">
-                Configurar Saldo Base / Inicial (COP)
-              </p>
-              <p className="text-[11px] text-zinc-400 mt-0.5">
-                Registra el dinero que ya traes de quincenas o meses anteriores sin crear ingresos
-                falsos. Tu Saldo Actual sumará automáticamente tus ingresos y restará tus gastos.
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-white">Ajustar Saldo Disponible</p>
+              <p className="text-[11px] text-zinc-400">
+                Elige cómo quieres cuadrar tu dinero hoy sin crear ingresos ni gastos falsos y sin
+                tocar tu Fondo de Ahorros General.
               </p>
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <div className="flex-1">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  autoFocus
-                  value={initialBalanceInput}
-                  onChange={(e) => setInitialBalanceInput(e.target.value)}
-                  placeholder="Ej. 450000"
-                  className="vault-input w-full rounded-xl px-3.5 py-2"
-                />
-                {initialBalanceInput && (
-                  <p className="text-[11px] text-purple-300 mt-1">
-                    {formatCOP(
-                      initialBalanceInput.trim().startsWith('-')
-                        ? -parseCOPInput(initialBalanceInput)
-                        : parseCOPInput(initialBalanceInput)
-                    )}
-                  </p>
-                )}
+            {/* Selector de 2 modos explícitos */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleSwitchBalanceMode('exact_current')}
+                className={`min-h-[44px] px-3 py-2 rounded-xl text-left border transition-colors cursor-pointer ${
+                  balanceEditMode === 'exact_current'
+                    ? 'bg-purple-600/30 border-purple-400 text-white'
+                    : 'bg-[#12101c] border-zinc-800 text-zinc-400 hover:border-purple-500/40'
+                }`}
+              >
+                <p className="text-xs font-semibold">Fijar Saldo Actual exacto hoy</p>
+                <p className="text-[10px] opacity-80 mt-0.5">
+                  Escribe cuánto tienes realmente hoy; ajustamos el saldo base automáticamente.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSwitchBalanceMode('edit_base')}
+                className={`min-h-[44px] px-3 py-2 rounded-xl text-left border transition-colors cursor-pointer ${
+                  balanceEditMode === 'edit_base'
+                    ? 'bg-purple-600/30 border-purple-400 text-white'
+                    : 'bg-[#12101c] border-zinc-800 text-zinc-400 hover:border-purple-500/40'
+                }`}
+              >
+                <p className="text-xs font-semibold">Editar saldo base (initial_balance)</p>
+                <p className="text-[10px] opacity-80 mt-0.5">
+                  Modifica solo el colchón inicial previo a tus movimientos registrados.
+                </p>
+              </button>
+            </div>
+
+            {/* Campo numérico */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300">
+                {balanceEditMode === 'exact_current'
+                  ? '¿Cuánto dinero real tienes disponible hoy? (COP)'
+                  : 'Saldo base / inicial (COP · admite negativos)'}
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoFocus
+                value={initialBalanceInput}
+                onChange={(e) => setInitialBalanceInput(e.target.value)}
+                placeholder="Ej. 450000"
+                className="vault-input w-full min-h-[44px] rounded-xl px-3.5 py-2.5"
+              />
+            </div>
+
+            {/* Vista previa en vivo de los 3 componentes + resultado */}
+            <div className="rounded-xl bg-[#12101c] border border-purple-500/25 p-3.5 space-y-2 text-xs">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-purple-300">
+                Vista previa en vivo antes de guardar
+              </p>
+
+              <div className="space-y-1.5 tabular-nums">
+                <div className="flex items-center justify-between gap-2 text-zinc-300">
+                  <span>Saldo base (initial_balance):</span>
+                  <strong className="text-white">{formatCOP(previewInitialBalance)}</strong>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-zinc-400">
+                  <span>+ Total ingresos del historial:</span>
+                  <strong className="text-emerald-400">
+                    +{formatCOP(metrics.totalAllTimeIncome, false)}
+                  </strong>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-zinc-400">
+                  <span>− Total gastos del historial:</span>
+                  <strong className="text-rose-400">
+                    −{formatCOP(metrics.totalAllTimeExpenses, false)}
+                  </strong>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 self-end sm:self-start">
-                <button
-                  type="button"
-                  onClick={() => setEditingBalance(false)}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs text-zinc-400 hover:text-white cursor-pointer"
+              <div className="pt-2 border-t border-zinc-800 flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <p className="text-[11px] text-zinc-400">Saldo Actual resultante:</p>
+                  <p
+                    className={`text-lg sm:text-xl font-extrabold tabular-nums ${
+                      previewResultingCurrent >= 0 ? 'text-white' : 'text-rose-300'
+                    }`}
+                  >
+                    {formatCOP(previewResultingCurrent)}
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border tabular-nums ${
+                    previewDelta > 0
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : previewDelta < 0
+                        ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                  }`}
                 >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingBalance}
-                  className="neon-button px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
-                >
-                  {savingBalance ? 'Guardando...' : 'Guardar saldo'}
-                </button>
+                  {previewDelta > 0
+                    ? `Subirá +${formatCOP(previewDelta, false)}`
+                    : previewDelta < 0
+                      ? `Bajará ${formatCOP(previewDelta, false)}`
+                      : 'Sin cambio'}
+                </span>
               </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingBalance(false)}
+                className="min-h-[44px] px-4 py-2 rounded-xl text-xs text-zinc-400 hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingBalance}
+                className="neon-button min-h-[44px] px-5 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+              >
+                {savingBalance ? 'Guardando...' : 'Guardar saldo'}
+              </button>
             </div>
           </form>
         )}
